@@ -128,7 +128,6 @@ impl SamsungCompanion {
     }
 
     fn device_card(&self, ctx: &Ctx, device: &settings::Device) -> View {
-        let paired = self.credentials.tokens.contains_key(&device.id);
         let busy = self.device_busy.contains(&device.id);
         let header = split_row(
             horizontal(
@@ -155,7 +154,6 @@ impl SamsungCompanion {
             horizontal(
                 8.0,
                 vec![
-                    middle_dim(if paired { "Paired" } else { "Not paired" }).into(),
                     button(
                         ctx,
                         Icon::Tune,
@@ -171,6 +169,120 @@ impl SamsungCompanion {
                 ],
             ),
         );
+        let mut rows = vec![header, self.ip_control_rows(ctx, device, busy)];
+        rows.push(self.remote_key_rows(ctx, device, busy));
+        if let Some(status) = self.device_status.get(&device.id) {
+            rows.push(dim(status.clone()));
+        }
+        card(stack_spaced(14.0, rows))
+    }
+
+    /// Power, brightness and input over IP Control, or how to pair it.
+    fn ip_control_rows(&self, ctx: &Ctx, device: &settings::Device, busy: bool) -> View {
+        let act = |icon: Icon, label: &str, action: DeviceAction| {
+            command(
+                ctx,
+                icon,
+                label,
+                None,
+                !busy,
+                Message::TestDevice(device.id.clone(), action),
+            )
+        };
+        if !self.credentials.ip_tokens.contains_key(&device.id) {
+            return stack_spaced(
+                8.0,
+                vec![
+                    group_title("IP Control"),
+                    dim(
+                        "Turn on IP Remote on the TV (Settings > Connection > Network > \
+                         Expert Settings), then pair and accept the prompt on the TV.",
+                    ),
+                    horizontal(8.0, vec![act(Icon::Add, "Pair", DeviceAction::PairIpControl)]),
+                ],
+            );
+        }
+        let state = self.tv_state.get(&device.id).cloned().unwrap_or_default();
+        let on = state.power_on == Some(true);
+        let state_text = match state.power_on {
+            Some(true) => "On",
+            Some(false) => "Standby",
+            None => "Unknown",
+        };
+        let power = split_row(
+            horizontal(
+                8.0,
+                vec![
+                    act(Icon::Light, "Turn on", DeviceAction::Power(true)),
+                    act(Icon::Dark, "Turn off", DeviceAction::Power(false)),
+                    act(Icon::Refresh, "Refresh", DeviceAction::ReadState),
+                ],
+            ),
+            horizontal(
+                8.0,
+                vec![
+                    middle_dim(state_text).into(),
+                    act(Icon::Add, "Pair again", DeviceAction::PairIpControl),
+                ],
+            ),
+        );
+        let level = self
+            .backlight_target
+            .get(&device.id)
+            .copied()
+            .or(state.backlight);
+        let id = device.id.clone();
+        let brightness = Grid::new()
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Pixel(32.0)])
+            .column_spacing(12.0)
+            .children((
+                cell(0, small_icon(Icon::Light)),
+                cell(
+                    1,
+                    Slider::new()
+                        .minimum(0.0)
+                        .maximum(f64::from(ipcontrol::BACKLIGHT_MAX))
+                        .step_frequency(1.0)
+                        .value(f64::from(level.unwrap_or(0)))
+                        .is_enabled(on && level.is_some())
+                        .automation_name("Brightness")
+                        .on_value_changed(ctx.callback(move |value| {
+                            Message::BacklightChanged(id.clone(), value)
+                        })),
+                ),
+                cell(
+                    2,
+                    middle(level.map_or_else(|| "–".to_string(), |value| value.to_string())),
+                ),
+            ));
+        let id = device.id.clone();
+        let input = ComboBox::new()
+            .automation_name("Input")
+            .width(160.0)
+            .is_enabled(on && !busy)
+            .placeholder_text("Input")
+            .items_source(ipcontrol::INPUTS.to_vec())
+            .selected_index(
+                state
+                    .input
+                    .as_deref()
+                    .and_then(|input| ipcontrol::INPUTS.iter().position(|item| *item == input)),
+            )
+            .on_selection_changed(ctx.callback(move |index| Message::InputChosen(id.clone(), index)));
+        stack_spaced(
+            8.0,
+            vec![
+                group_title("IP Control"),
+                power,
+                named("Brightness", brightness),
+                named("Input", input),
+            ],
+        )
+    }
+
+    /// Remote keys over the remote-control channel, kept for testing.
+    fn remote_key_rows(&self, ctx: &Ctx, device: &settings::Device, busy: bool) -> View {
+        let paired = self.credentials.tokens.contains_key(&device.id);
         let test = |icon: Icon, label: &str, action: DeviceAction| {
             command(
                 ctx,
@@ -190,11 +302,6 @@ impl SamsungCompanion {
                     Icon::Test,
                     "Send KEY_POWER",
                     DeviceAction::SendKey("KEY_POWER".into()),
-                ),
-                test(
-                    Icon::Test,
-                    "Send KEY_PANNEL_POWER",
-                    DeviceAction::SendKey("KEY_PANNEL_POWER".into()),
                 ),
             ],
         );
@@ -231,11 +338,17 @@ impl SamsungCompanion {
                     ),
                 ))
         };
-        let mut rows = vec![header, buttons, custom_row];
-        if let Some(status) = self.device_status.get(&device.id) {
-            rows.push(dim(status.clone()));
-        }
-        card(stack(rows))
+        stack_spaced(
+            8.0,
+            vec![
+                split_row(
+                    group_title("Remote keys"),
+                    middle_dim(if paired { "Paired" } else { "Not paired" }).into(),
+                ),
+                buttons,
+                custom_row,
+            ],
+        )
     }
 
     fn device_form_card(&self, ctx: &Ctx) -> View {

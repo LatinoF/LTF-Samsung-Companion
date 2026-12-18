@@ -5,11 +5,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Pairing token by device id.
+/// Pairing tokens by device id.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Credentials {
+    /// Remote-control channel (port 8002).
     pub tokens: BTreeMap<String, String>,
+    /// IP Control (port 1516).
+    pub ip_tokens: BTreeMap<String, String>,
 }
 
 pub fn path() -> Result<PathBuf, String> {

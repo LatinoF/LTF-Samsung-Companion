@@ -208,6 +208,7 @@ mod tests {
             app_version: "1.0.0".into(),
             keys: Credentials {
                 tokens: [("tv".to_owned(), "secret".to_owned())].into(),
+                ip_tokens: [("tv".to_owned(), "ip-secret".to_owned())].into(),
             },
             files: [("settings.json".to_owned(), b"{}".to_vec())].into(),
         }

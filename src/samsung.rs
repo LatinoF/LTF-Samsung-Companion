@@ -45,6 +45,12 @@ impl DeviceInfo {
             .pointer("/device/wifiMac")
             .and_then(|value| value.as_str())
     }
+    /// "on" or "standby"; missing on some models.
+    pub fn power_state(&self) -> Option<&str> {
+        self.raw
+            .pointer("/device/PowerState")
+            .and_then(|value| value.as_str())
+    }
     pub fn token_auth_support(&self) -> bool {
         self.raw
             .pointer("/device/TokenAuthSupport")

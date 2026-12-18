@@ -1,3 +1,8 @@
+## v1.3.0 - 2026-12-18
+- **Type:** minor
+- **Description:** TV control over Samsung IP Control (port 1516): pairing, real power on/off, panel brightness slider, HDMI input, state readout; automation uses explicit power commands.
+- **Notes:** Without IP Control, Turn OFF only sends KEY_POWER when the TV reports it is on; Turn ON falls back to Wake-on-LAN. Project moved to its own folder, D:\LTF\Projects\LTF Samsung Companion.
+
 ## v1.2.6 - 2026-12-18
 - **Type:** patch
 - **Description:** Exception dialog: square Browse button as tall as the app picker, conditions in three even columns, fixed the Tabler filled video icon.

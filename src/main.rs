@@ -6,6 +6,7 @@ mod color;
 mod credentials;
 mod fonts;
 mod idle;
+mod ipcontrol;
 mod layout;
 mod overlay;
 mod samsung;
