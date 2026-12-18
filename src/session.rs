@@ -34,6 +34,12 @@ const CLASS_NAME: &str = "LTFSamsungCompanionSessionListener\0";
 /// A Windows lifecycle event relevant to the Automation page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemEvent {
+    /// The service started right after Windows booted.
+    StartedUp,
+    /// The same, after a restart.
+    RestartedUp,
+    /// A user signed in (seen by the service).
+    SignIn,
     SessionLock,
     SessionUnlock,
     Sleep,

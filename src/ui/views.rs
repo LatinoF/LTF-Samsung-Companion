@@ -972,8 +972,37 @@ impl SamsungCompanion {
         let one_column = half < 290.0;
         let on = stack(std::iter::once(section("Turn ON")).chain(turn_on).collect());
         let off = stack(std::iter::once(section("Turn OFF")).chain(turn_off).collect());
+        let service_text = match self.service_state {
+            _ if self.service_busy => "Working…",
+            crate::service::State::Running => {
+                "Running. Handles every event below except idle and active, also while the \
+                 app is closed, and is asked first when Windows shuts down or restarts, even \
+                 when it is forced."
+            }
+            crate::service::State::Stopped => "Installed but stopped. Turn it off and on again to restart it.",
+            crate::service::State::Starting => "Starting…",
+            crate::service::State::Stopping => "Stopping…",
+            crate::service::State::NotInstalled => {
+                "Not installed. Automations run only while the app is open."
+            }
+            crate::service::State::Unknown => "Its state cannot be read.",
+        };
+        let service_on = !matches!(
+            self.service_state,
+            crate::service::State::NotInstalled | crate::service::State::Unknown
+        );
+        let service = setting(
+            "Windows service",
+            service_text,
+            switch(
+                "Windows service",
+                service_on,
+                ctx.callback(Message::ToggleService),
+            ),
+        );
         stack(vec![
             page_header("Automation", &self.status),
+            service,
             dim(
                 "Applies to every TV. Before acting, the app reads each TV's power \
                  state and leaves a TV that is already on or off alone. Turn OFF \

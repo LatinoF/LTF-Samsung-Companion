@@ -21,6 +21,17 @@ pub fn path() -> Result<PathBuf, String> {
 
 /// Encrypt or decrypt with the data protection key of the Windows account.
 fn protect(data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
+    protect_with(data, encrypt, 0)
+}
+
+/// Encrypt or decrypt with the key of this PC, for the service, which runs
+/// under another account. The file it goes to is what keeps it private.
+pub fn protect_for_machine(data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
+    const CRYPTPROTECT_LOCAL_MACHINE: u32 = 0x4;
+    protect_with(data, encrypt, CRYPTPROTECT_LOCAL_MACHINE)
+}
+
+fn protect_with(data: &[u8], encrypt: bool, scope: u32) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::{
         Foundation::LocalFree,
         Security::Cryptography::{
@@ -43,7 +54,7 @@ fn protect(data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
                 std::ptr::null(),
                 std::ptr::null(),
                 std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
+                CRYPTPROTECT_UI_FORBIDDEN | scope,
                 &mut output,
             )
         } else {
@@ -53,7 +64,7 @@ fn protect(data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
                 std::ptr::null(),
                 std::ptr::null(),
                 std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
+                CRYPTPROTECT_UI_FORBIDDEN | scope,
                 &mut output,
             )
         };

@@ -1,5 +1,5 @@
 use crate::{
-    automation,
+    automation, service,
     backup, credentials, fonts, idle, ipcontrol, layout, overlay, samsung, session,
     settings::{self, AppSettings},
     startup, tray, update, window_state, wol,
@@ -202,6 +202,10 @@ pub enum Message {
     /// remote-control token.
     /// An automation ran, or nothing was enabled for its event.
     AutomationFired(Option<automation::Fired>),
+    /// Install or remove the Windows service.
+    ToggleService(bool),
+    /// What a service change did, if anything, and its state now.
+    ServiceChanged(Option<Result<String, String>>, service::State),
     /// Result of an IP Control action.
     IpControlDone(Box<IpDone>),
     /// Brightness slider moved, by device id.
@@ -370,6 +374,10 @@ pub struct SamsungCompanion {
     _session_listener: Option<session::SessionListener>,
     /// Automations run by the session listener, to log.
     automation_fired: Arc<Mutex<Vec<automation::Fired>>>,
+    pub(crate) service_state: service::State,
+    pub(crate) service_busy: bool,
+    /// How much of the service log is already shown.
+    service_log_seen: u64,
     /// True until the first successful tray setup has applied the
     /// "start minimized" preference.
     hide_at_start: bool,
@@ -510,16 +518,20 @@ fn yes_no(value: bool) -> &'static str {
 }
 
 fn now_label() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let seconds_of_day = now.as_secs() % 86400;
-    format!(
-        "{:02}:{:02}:{:02}",
-        seconds_of_day / 3600,
-        (seconds_of_day / 60) % 60,
-        seconds_of_day % 60
-    )
+    let mut time: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut time) };
+    format!("{:02}:{:02}:{:02}", time.wHour, time.wMinute, time.wSecond)
+}
+
+/// The size of the service log and its last lines, shown at start so what
+/// it did at the last shutdown or boot is visible.
+fn service_log_tail() -> (u64, Vec<String>) {
+    let Ok(text) = std::fs::read_to_string(service::log_path()) else {
+        return (0, Vec::new());
+    };
+    let lines: Vec<String> = text.lines().filter(|line| !line.trim().is_empty()).map(str::to_string).collect();
+    let start = lines.len().saturating_sub(15);
+    (text.len() as u64, lines[start..].to_vec())
 }
 
 impl SamsungCompanion {
@@ -539,6 +551,14 @@ impl SamsungCompanion {
         automation::configure(&self.settings.automation, &self.settings.devices, &self.credentials);
         if let Err(error) = credentials::save(&self.credentials) {
             self.status = error;
+        }
+    }
+
+    /// Adds a line that already has its time.
+    fn push_raw_log(&mut self, line: String) {
+        self.log.push(line);
+        if self.log.len() > 200 {
+            self.log.remove(0);
         }
     }
 
@@ -618,6 +638,28 @@ impl SamsungCompanion {
             .unwrap_or_default();
         for fired in fired {
             self.automation_done(fired, context);
+        }
+    }
+
+    /// Shows what the service wrote since the last look.
+    fn read_service_log(&mut self) {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut file) = std::fs::File::open(service::log_path()) else {
+            return;
+        };
+        let length = file.metadata().map_or(0, |meta| meta.len());
+        if length < self.service_log_seen {
+            self.service_log_seen = 0; // trimmed
+        }
+        if length == self.service_log_seen || file.seek(SeekFrom::Start(self.service_log_seen)).is_err() {
+            return;
+        }
+        let mut text = String::new();
+        if file.read_to_string(&mut text).is_ok() {
+            self.service_log_seen = length;
+            for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                self.push_raw_log(line.to_string());
+            }
         }
     }
 
@@ -825,6 +867,8 @@ impl Component for SamsungCompanion {
         let credentials = credentials::load().unwrap_or_default();
         let overlay = overlay::Overlay::start().ok();
         let automation_fired = Arc::new(Mutex::new(Vec::new()));
+        let service_state = service::state();
+        let (service_log_seen, service_lines) = service_log_tail();
         automation::configure(&settings.automation, &settings.devices, &credentials);
         let sink = Arc::clone(&automation_fired);
         let session_listener =
@@ -896,7 +940,7 @@ impl Component for SamsungCompanion {
             exception_dialog: None,
             exception_form: settings::ProcessException::default(),
             running_apps: Vec::new(),
-            log: Vec::new(),
+            log: service_lines,
             overlay,
             protecting: false,
             previewing: false,
@@ -906,6 +950,9 @@ impl Component for SamsungCompanion {
             idle_details: String::new(),
             _session_listener: session_listener,
             automation_fired,
+        service_state,
+        service_busy: false,
+        service_log_seen,
             hide_at_start: minimized,
             settings_tab: "General",
             high_contrast_color,
@@ -1074,6 +1121,35 @@ impl Component for SamsungCompanion {
             Message::TestDevice(id, action) => {
                 if let Some(device) = self.device_by_id(&id).cloned() {
                     self.start_device_action(&device, action, false, context);
+                }
+            }
+            Message::ToggleService(install) => {
+                if self.service_busy {
+                    return;
+                }
+                self.service_busy = true;
+                context.spawn_background(move |_| {
+                    let result = if install {
+                        service::install().map(|()| "Service installed and running".to_string())
+                    } else {
+                        service::uninstall().map(|()| "Service removed".to_string())
+                    };
+                    Message::ServiceChanged(Some(result), service::state())
+                });
+            }
+            Message::ServiceChanged(result, state) => {
+                self.service_busy = false;
+                self.service_state = state;
+                match result {
+                    Some(Ok(text)) => {
+                        self.status.clear();
+                        self.push_log(text);
+                    }
+                    Some(Err(error)) => {
+                        self.push_log(format!("Service: {error}"));
+                        self.status = error;
+                    }
+                    None => {}
                 }
             }
             Message::AutomationFired(fired) => {
@@ -1653,7 +1729,11 @@ impl Component for SamsungCompanion {
             Message::Tick => {
                 self.tick_pending = false;
                 self.run_idle_check(context);
+                self.read_service_log();
                 self.device_ticks += 1;
+                if self.device_ticks.is_multiple_of(5) && !self.service_busy {
+                    self.service_state = service::state();
+                }
                 // Every 10 seconds while the Devices page is open.
                 if self.page == Page::Devices && self.device_ticks >= 5 {
                     self.refresh_devices(context);
@@ -1663,7 +1743,16 @@ impl Component for SamsungCompanion {
             Message::AppStarted => {
                 self.refresh_devices(context);
                 context.spawn_background(|_| {
-                    let keys = automation::start_events();
+                    let after_update = std::env::args().any(|arg| arg == "--after-update");
+                    Message::ServiceChanged(service::sync(after_update), service::state())
+                });
+                context.spawn_background(|_| {
+                    // The service handles signing in and Windows starting.
+                    let keys = if service::state() == service::State::Running {
+                        Vec::new()
+                    } else {
+                        automation::start_events()
+                    };
                     let reason = if keys.contains(&"restarted") {
                         "Windows started after a restart"
                     } else if keys.contains(&"startup") {
@@ -1981,36 +2070,23 @@ fn automation_power(
 }
 
 /// Runs the automation for a Windows event, on the session listener's
-/// thread. Events that take the PC down are handled before returning, so
-/// Windows waits for them; the others run on their own thread.
+/// thread, unless the service runs and handles it. Events that take the PC
+/// down are handled before returning, so Windows waits for them; the others
+/// run on their own thread.
 fn on_system_event(event: session::SystemEvent, sink: &Arc<Mutex<Vec<automation::Fired>>>) {
-    use automation::Ending;
-    use session::SystemEvent as Event;
-    let (key, on, reason, seconds, wait) = match event {
-        Event::SessionLock => ("lock", false, "the session locked", 10, false),
-        Event::SessionUnlock => ("unlock", true, "the session unlocked", 45, false),
-        // Windows gives about two seconds before it suspends.
-        Event::Sleep => ("sleep", false, "the PC is going to sleep", 3, true),
-        Event::Hibernate => ("hibernate", false, "the PC is hibernating", 3, true),
-        Event::WakeFromSleep => ("resume", true, "the PC woke from sleep", 60, false),
-        Event::WakeFromHibernation => {
-            ("hibernate_resume", true, "the PC woke from hibernation", 60, false)
-        }
-        Event::SessionEnding(Ending::SignOut) => ("logoff", false, "the user is signing out", 8, true),
-        Event::SessionEnding(Ending::Restart) => ("reboot", false, "Windows is restarting", 8, true),
-        Event::SessionEnding(Ending::Shutdown) => {
-            ("shutdown", false, "Windows is shutting down", 8, true)
-        }
-    };
+    if service::running() {
+        return;
+    }
+    let plan = automation::plan(event);
     let sink = Arc::clone(sink);
     let job = move || {
-        if let Some(fired) = automation::run(&[key], on, reason, Duration::from_secs(seconds))
+        if let Some(fired) = automation::run(&[plan.key], plan.on, plan.reason, plan.budget)
             && let Ok(mut list) = sink.lock()
         {
             list.push(fired);
         }
     };
-    if wait {
+    if plan.wait {
         job();
     } else {
         std::thread::spawn(job);

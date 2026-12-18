@@ -11,6 +11,7 @@ mod ipcontrol;
 mod layout;
 mod overlay;
 mod samsung;
+mod service;
 mod session;
 mod settings;
 mod startup;
@@ -90,6 +91,10 @@ fn report_panics() {
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--service") {
+        service::run();
+        return;
+    }
     report_panics();
     wait_for_previous();
     if let Ok(executable) = std::env::current_exe() {

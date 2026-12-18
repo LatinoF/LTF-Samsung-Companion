@@ -8,21 +8,23 @@
 //! so a power toggle (`KEY_POWER`) can never switch it the wrong way.
 
 use crate::credentials::Credentials;
+use crate::session::SystemEvent;
 use crate::settings::{AutomationSettings, Device};
+use serde::{Deserialize, Serialize};
 use crate::{ipcontrol, samsung, wol};
 use std::collections::BTreeSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// What the automation needs, copied from the settings whenever they change.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Config {
     turn_on: BTreeSet<String>,
     turn_off: BTreeSet<String>,
     targets: Vec<Target>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Target {
     device: Device,
     ip_token: Option<String>,
@@ -50,6 +52,98 @@ pub fn configure(automation: &AutomationSettings, devices: &[Device], credential
             turn_off: automation.turn_off.clone(),
             targets,
         };
+    }
+    if crate::service::installed() {
+        let _ = publish();
+    }
+}
+
+/// Hands the current automation settings and pairings to the service,
+/// encrypted for this PC, in its folder that only SYSTEM and administrators
+/// can read. Written only when they changed.
+pub fn publish() -> Result<(), String> {
+    let config = config().lock().map_err(|_| "Automation settings are unavailable")?.clone();
+    let data = serde_json::to_vec(&config).map_err(|error| error.to_string())?;
+    let path = crate::service::config_path();
+    if std::fs::read(&path)
+        .ok()
+        .and_then(|old| crate::credentials::protect_for_machine(&old, false).ok())
+        .is_some_and(|old| old == data)
+    {
+        return Ok(());
+    }
+    crate::service::prepare_folder()?;
+    let data = crate::credentials::protect_for_machine(&data, true)?;
+    std::fs::write(&path, data).map_err(|_| "Cannot hand the settings to the service".to_string())
+}
+
+/// In the service: loads what the app published.
+pub fn load_published() -> Result<(), String> {
+    let data = std::fs::read(crate::service::config_path())
+        .map_err(|_| "No settings from the app yet: open the app once".to_string())?;
+    let data = crate::credentials::protect_for_machine(&data, false)?;
+    let loaded: Config =
+        serde_json::from_slice(&data).map_err(|_| "The settings from the app are damaged".to_string())?;
+    if let Ok(mut config) = config().lock() {
+        *config = loaded;
+    }
+    Ok(())
+}
+
+/// A TV's name, for the log.
+pub fn device_name(id: &str) -> String {
+    config()
+        .lock()
+        .ok()
+        .and_then(|config| {
+            config
+                .targets
+                .iter()
+                .find(|target| target.device.id == id)
+                .map(|target| target.device.name.clone())
+        })
+        .unwrap_or_else(|| "TV".into())
+}
+
+/// What to do for a Windows event.
+#[derive(Clone, Copy, Debug)]
+pub struct Plan {
+    pub key: &'static str,
+    pub on: bool,
+    pub reason: &'static str,
+    pub budget: Duration,
+    /// Windows waits for it: run it before returning.
+    pub wait: bool,
+}
+
+pub fn plan(event: SystemEvent) -> Plan {
+    let (key, on, reason, seconds, wait) = match event {
+        SystemEvent::StartedUp => ("startup", true, "Windows started", 180, false),
+        SystemEvent::RestartedUp => ("restarted", true, "Windows started after a restart", 180, false),
+        SystemEvent::SignIn => ("login", true, "the user signed in", 60, false),
+        SystemEvent::SessionLock => ("lock", false, "the session locked", 10, false),
+        SystemEvent::SessionUnlock => ("unlock", true, "the session unlocked", 45, false),
+        // Windows gives about two seconds before it suspends.
+        SystemEvent::Sleep => ("sleep", false, "the PC is going to sleep", 3, true),
+        SystemEvent::Hibernate => ("hibernate", false, "the PC is hibernating", 3, true),
+        SystemEvent::WakeFromSleep => ("resume", true, "the PC woke from sleep", 60, false),
+        SystemEvent::WakeFromHibernation => {
+            ("hibernate_resume", true, "the PC woke from hibernation", 60, false)
+        }
+        SystemEvent::SessionEnding(Ending::SignOut) => {
+            ("logoff", false, "the user is signing out", 8, true)
+        }
+        SystemEvent::SessionEnding(Ending::Restart) => ("reboot", false, "Windows is restarting", 8, true),
+        SystemEvent::SessionEnding(Ending::Shutdown) => {
+            ("shutdown", false, "Windows is shutting down", 8, true)
+        }
+    };
+    Plan {
+        key,
+        on,
+        reason,
+        budget: Duration::from_secs(seconds),
+        wait,
     }
 }
 
@@ -281,6 +375,16 @@ pub fn shutdown_kind(patience: Duration) -> Ending {
     }
 }
 
+/// A shutdown or restart Windows started in the last minute, if any.
+pub fn ending_in_progress() -> Option<Ending> {
+    system_events(
+        "*[System[(EventID=1074) and TimeCreated[timediff(@SystemTime) <= 60000]]]",
+        1,
+    )
+    .first()
+    .map(|xml| ending_from(xml))
+}
+
 fn ending_from(xml: &str) -> Ending {
     let kind = event_data(xml, "param5").unwrap_or_default().to_lowercase();
     if kind.contains("restart") || kind.contains("reboot") {
@@ -321,7 +425,13 @@ pub fn woke_from_hibernation() -> bool {
 /// booted, "Windows starts" or "Windows starts after a restart".
 pub fn start_events() -> Vec<&'static str> {
     let reopened = std::env::args().any(|arg| arg == "--after-update" || arg == "--after-import");
-    let new_boot = remember_boot();
+    let Some(marker) = crate::settings::config_path()
+        .ok()
+        .and_then(|path| path.parent().map(|folder| folder.join("last_boot.txt")))
+    else {
+        return Vec::new();
+    };
+    let new_boot = remember_boot(&marker);
     if reopened || !signed_in_within(Duration::from_secs(300)) {
         return Vec::new();
     }
@@ -332,29 +442,24 @@ pub fn start_events() -> Vec<&'static str> {
     keys
 }
 
-fn uptime() -> Duration {
+pub fn uptime() -> Duration {
     Duration::from_millis(unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() })
 }
 
-/// Records when Windows booted; true if that differs from the last record.
-fn remember_boot() -> bool {
+/// Records in `file` when Windows booted; true if that differs from the
+/// last record.
+pub fn remember_boot(file: &std::path::Path) -> bool {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     let boot = now.saturating_sub(uptime()).as_secs();
-    let Some(file) = crate::settings::config_path()
-        .ok()
-        .and_then(|path| path.parent().map(|folder| folder.join("last_boot.txt")))
-    else {
-        return false;
-    };
-    let previous = std::fs::read_to_string(&file)
+    let previous = std::fs::read_to_string(file)
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok());
     // The computed time drifts by a second or two between runs.
     let same = previous.is_some_and(|previous| previous.abs_diff(boot) <= 60);
     if !same {
-        let _ = std::fs::write(&file, boot.to_string());
+        let _ = std::fs::write(file, boot.to_string());
     }
     !same
 }
@@ -389,7 +494,7 @@ fn signed_in_within(within: Duration) -> bool {
 
 /// Whether the last shutdown before this boot was a restart: a 1074 event
 /// in the ten minutes before Windows started.
-fn booted_after_restart() -> bool {
+pub fn booted_after_restart() -> bool {
     let since_boot = uptime().as_millis();
     let query = format!(
         "*[System[(EventID=1074) and TimeCreated[timediff(@SystemTime) >= {since_boot} and timediff(@SystemTime) <= {}]]]",

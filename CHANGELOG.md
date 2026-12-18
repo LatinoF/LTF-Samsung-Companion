@@ -1,3 +1,8 @@
+## v1.6.0 - 2026-12-18
+- **Type:** minor
+- **Description:** Optional Windows service (Automation page) runs the power automations even with the app closed, at boot and before forced shutdowns; its log shows in Diagnostics.
+- **Notes:** Idle/active stays in the app. Diagnostics times now use local time instead of UTC.
+
 ## v1.5.0 - 2026-12-18
 - **Type:** minor
 - **Description:** Automation rebuilt on real Windows events: new hibernation and sign-out events, paired turn-on/turn-off lists, power state checked before every action, turn-off runs before Windows goes down.
