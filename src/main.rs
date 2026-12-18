@@ -42,7 +42,53 @@ fn wait_for_previous() {
     }
 }
 
+/// Write what stopped the app to crash.log in its data folder, and say so,
+/// since the app has no console to show it in.
+fn report_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = format!(
+            "{} — version {} — thread {}\n{info}\n{}\n\n",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|time| time.as_secs())
+                .unwrap_or_default(),
+            env!("CARGO_PKG_VERSION"),
+            std::thread::current().name().unwrap_or("unnamed"),
+            std::backtrace::Backtrace::force_capture()
+        );
+        let log = settings::config_path()
+            .ok()
+            .and_then(|path| path.parent().map(|folder| folder.join("crash.log")));
+        if let Some(log) = &log
+            && let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log)
+        {
+            let _ = std::io::Write::write_all(&mut file, text.as_bytes());
+        }
+        if std::thread::current().name() == Some("main") {
+            let message: Vec<u16> = format!(
+                "LTF Samsung Companion stopped because of an error:\n\n{info}\n\nDetails are in {}",
+                log.as_ref().map_or("crash.log".into(), |log| log.display().to_string())
+            )
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+            let title: Vec<u16> = "LTF Samsung Companion\0".encode_utf16().collect();
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                    std::ptr::null_mut(),
+                    message.as_ptr(),
+                    title.as_ptr(),
+                    windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
+                );
+            }
+        }
+        default(info);
+    }));
+}
+
 fn main() {
+    report_panics();
     wait_for_previous();
     if let Ok(executable) = std::env::current_exe() {
         update::clean_up(&executable);

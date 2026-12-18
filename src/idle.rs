@@ -123,7 +123,9 @@ pub fn snapshot() -> Snapshot {
         idle: last_input_idle(),
         screensaver: processes.iter().any(|name| name.ends_with(".scr")),
         presentation: presentation_mode(),
-        requests: display_requests(),
+        // A layout this code does not expect must not stop the app.
+        requests: std::panic::catch_unwind(display_requests)
+            .unwrap_or_else(|_| Err("Video check failed".into())),
         screens,
         windows,
         foreground,
@@ -502,7 +504,10 @@ fn read_u32(data: &[u8], at: usize) -> Option<u32> {
 fn read_text(data: &[u8], at: usize) -> String {
     let mut text = Vec::new();
     let mut index = at;
-    while let Some(pair) = data.get(index..index + 2) {
+    while let Some(pair) = index
+        .checked_add(2)
+        .and_then(|end| data.get(index..end))
+    {
         let unit = u16::from_ne_bytes([pair[0], pair[1]]);
         if unit == 0 || text.len() > 1024 {
             break;
@@ -511,6 +516,49 @@ fn read_text(data: &[u8], at: usize) -> String {
         index += 2;
     }
     String::from_utf16_lossy(&text)
+}
+
+/// One request of the list, if it keeps the display on for a process. Every
+/// offset is checked, so an unexpected layout skips the entry.
+fn read_request(data: &[u8], index: usize) -> Option<DisplayRequest> {
+    const DIAGNOSTIC: usize = 32; // 4 + 6 * 4, aligned to 8
+    const USER_PROCESS: u32 = 1;
+    const SIMPLE_STRING: u32 = 1;
+    let start = read_usize(data, index.checked_mul(8)?.checked_add(8)?)?;
+    if read_u32(data, start.checked_add(4)?)? == 0 {
+        return None; // not display-required
+    }
+    let diagnostic = start.checked_add(DIAGNOSTIC)?;
+    if read_u32(data, diagnostic.checked_add(8)?)? != USER_PROCESS {
+        return None;
+    }
+    let name = read_usize(data, diagnostic.checked_add(16)?)?;
+    if name == 0 {
+        return None;
+    }
+    let process = file_name(&read_text(data, diagnostic.checked_add(name)?)).to_lowercase();
+    if process.is_empty() {
+        return None;
+    }
+    let reason = (|| {
+        let offset = read_usize(data, diagnostic.checked_add(32)?)?;
+        if offset == 0 {
+            return None;
+        }
+        let reason = diagnostic.checked_add(offset)?;
+        let flags = read_u32(data, reason)?;
+        let text = read_usize(data, reason.checked_add(8)?)?;
+        if flags & SIMPLE_STRING == 0 {
+            return None;
+        }
+        Some(read_text(data, reason.checked_add(text)?))
+    })()
+    .unwrap_or_default();
+    // Browsers name their video requests; Firefox-based ones do not.
+    let video = reason.eq_ignore_ascii_case("Video Wake Lock")
+        || (matches!(process.as_str(), "firefox.exe" | "zen.exe")
+            && reason.eq_ignore_ascii_case("display request"));
+    Some(DisplayRequest { process, video })
 }
 
 /// Processes that keep the display on. Layout of the list, from phnt's
@@ -546,45 +594,12 @@ pub fn display_requests() -> Result<Vec<DisplayRequest>, String> {
     };
     let data: &[u8] =
         unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), data.len() * 8) };
-    const DIAGNOSTIC: usize = 32; // 4 + 6 * 4, aligned to 8
-    const USER_PROCESS: u32 = 1;
-    const SIMPLE_STRING: u32 = 1;
     let count = read_usize(data, 0).unwrap_or(0).min(4096);
     let mut requests = Vec::new();
     for index in 0..count {
-        let Some(start) = read_usize(data, 8 + index * 8) else {
-            break;
-        };
-        if read_u32(data, start + 4).unwrap_or(0) == 0 {
-            continue; // not display-required
+        if let Some(request) = read_request(data, index) {
+            requests.push(request);
         }
-        let diagnostic = start + DIAGNOSTIC;
-        if read_u32(data, diagnostic + 8) != Some(USER_PROCESS) {
-            continue;
-        }
-        let process = match read_usize(data, diagnostic + 16) {
-            Some(offset) if offset != 0 => {
-                file_name(&read_text(data, diagnostic + offset)).to_lowercase()
-            }
-            _ => continue,
-        };
-        let reason = match read_usize(data, diagnostic + 32) {
-            Some(offset) if offset != 0 => {
-                let reason = diagnostic + offset;
-                match (read_u32(data, reason), read_usize(data, reason + 8)) {
-                    (Some(flags), Some(text)) if flags & SIMPLE_STRING != 0 => {
-                        read_text(data, reason + text)
-                    }
-                    _ => String::new(),
-                }
-            }
-            _ => String::new(),
-        };
-        // Browsers name their video requests; Firefox-based ones do not.
-        let video = reason.eq_ignore_ascii_case("Video Wake Lock")
-            || (matches!(process.as_str(), "firefox.exe" | "zen.exe")
-                && reason.eq_ignore_ascii_case("display request"));
-        requests.push(DisplayRequest { process, video });
     }
     Ok(requests)
 }

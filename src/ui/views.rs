@@ -651,11 +651,11 @@ impl SamsungCompanion {
                     .on_selection_changed(ctx.callback(Message::RunningAppChosen)),
                 Border::new().grid_column(1).content(
                     Button::new()
+                        // No tooltips inside the dialog: they crash XAML at startup.
                         .automation_name("Browse for an app")
                         .min_width(0.0)
                         .on_click(ctx.message(Message::BrowseExceptionExe))
-                        .content(padded_xy(10.0, 8.0, small_icon(Icon::Folder)))
-                        .tooltip("Browse for an app"),
+                        .content(padded_xy(10.0, 8.0, small_icon(Icon::Folder))),
                 ),
             ));
         let conditions = Condition::ALL
@@ -675,7 +675,6 @@ impl SamsungCompanion {
                             middle(condition.label()).into(),
                         ],
                     ))
-                    .tooltip(condition.description())
             })
             .collect::<Vec<View>>();
         let content = vec![

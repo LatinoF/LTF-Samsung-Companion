@@ -1,3 +1,8 @@
+## v1.2.5 - 2026-12-18
+- **Type:** patch
+- **Description:** Fixed the app closing at startup: tooltips inside the exception dialog crashed the UI layer.
+- **Notes:** Power-request parsing is now overflow-safe, and a panic now writes crash.log and shows an error box.
+
 ## v1.2.4 - 2026-12-18
 - **Type:** patch
 - **Description:** Protection page cleanup: removed the descriptions under settings and headings, idle time is now set in seconds (5 s to 8 h, steps of 5 s; earlier minute values carry over), exception cards show the app's own icon, their condition buttons carry icons and share the card's width evenly, the "Browse" button in the exception dialog is icon-only, and "Add exception" is a plain full-width button. Added Window and Fullscreen icons to all nine icon sets for the conditions.
