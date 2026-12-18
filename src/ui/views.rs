@@ -279,7 +279,14 @@ impl SamsungCompanion {
                 ),
             )
         } else if on {
-            self.tv_controls(ctx, device, &state, busy)
+            stack_spaced(
+                12.0,
+                vec![
+                    self.tv_controls(ctx, device, &state, busy),
+                    self.picture_section(ctx, device, 0),
+                    self.picture_section(ctx, device, 1),
+                ],
+            )
         } else if state.offline {
             dim(if device.mac.is_empty() {
                 "Not reachable. Add its MAC address to wake it with Wake-on-LAN."
@@ -287,7 +294,7 @@ impl SamsungCompanion {
                 "Not reachable. Turn on wakes it with Wake-on-LAN."
             })
         } else if known {
-            dim("In standby. Brightness and input are available while the TV is on.")
+            dim("In standby. Brightness, input and picture settings are available while the TV is on.")
         } else {
             View::empty()
         };
@@ -298,6 +305,108 @@ impl SamsungCompanion {
         card(stack_spaced(16.0, rows))
     }
 
+    /// One collapsible picture section of a TV's card.
+    fn picture_section(&self, ctx: &Ctx, device: &settings::Device, section: u8) -> View {
+        let open = self.picture_open.contains(&(device.id.clone(), section));
+        let title = if section == 0 { "Picture mode" } else { "Picture adjustments" };
+        let header = Button::new()
+            .style(ButtonStyle::Subtle)
+            .automation_name(title)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .horizontal_content_alignment(HorizontalAlignment::Left)
+            .on_click(ctx.message(Message::TogglePictureSection(device.id.clone(), section)))
+            .content(horizontal(
+                10.0,
+                vec![
+                    small_icon(if open { Icon::Collapse } else { Icon::Expand }),
+                    middle(title).into(),
+                ],
+            ));
+        if !open {
+            return header;
+        }
+        let picture = self.picture.get(&device.id);
+        let body = match picture {
+            None => dim("Reading…"),
+            Some(picture) if section == 0 => self.picture_choices(ctx, device, picture),
+            Some(picture) => self.picture_levels(ctx, device, picture),
+        };
+        stack_spaced(10.0, vec![header, padded_xy(12.0, 0.0, body)])
+    }
+
+    /// Picture mode and the options next to it, as lists.
+    fn picture_choices(&self, ctx: &Ctx, device: &settings::Device, picture: &ipcontrol::Picture) -> View {
+        let items = std::iter::once(ipcontrol::PICTURE_MODE)
+            .chain(ipcontrol::PICTURE_OPTIONS)
+            .map(|setting| {
+                let current = picture.get(setting.field).and_then(|value| value.as_str());
+                let options: Vec<(String, String)> = match setting.kind {
+                    ipcontrol::PictureKind::Choice([]) => ipcontrol::picture_modes(current.unwrap_or_default()),
+                    ipcontrol::PictureKind::Choice(values) => values
+                        .iter()
+                        .map(|(value, label)| ((*value).to_string(), (*label).to_string()))
+                        .collect(),
+                    ipcontrol::PictureKind::Level(..) => Vec::new(),
+                };
+                let id = device.id.clone();
+                let field = setting.field;
+                named(
+                    setting.label,
+                    ComboBox::new()
+                        .automation_name(setting.label)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .is_enabled(current.is_some())
+                        .placeholder_text(if current.is_some() { "" } else { "Not available" })
+                        .items_source(options.iter().map(|(_, label)| label.clone()).collect::<Vec<_>>())
+                        .selected_index(current.and_then(|current| options.iter().position(|(value, _)| value == current)))
+                        .on_selection_changed(ctx.callback(move |index| Message::PictureChosen(id.clone(), field, index))),
+                )
+            })
+            .collect();
+        columns(self.content_width() - 64.0, 3, items)
+    }
+
+    /// Picture adjustments, as sliders.
+    fn picture_levels(&self, ctx: &Ctx, device: &settings::Device, picture: &ipcontrol::Picture) -> View {
+        let rows = ipcontrol::PICTURE_LEVELS
+            .iter()
+            .filter_map(|setting| {
+                let ipcontrol::PictureKind::Level(min, max) = setting.kind else {
+                    return None;
+                };
+                let value = self
+                    .level_target
+                    .get(&(device.id.clone(), setting.field))
+                    .copied()
+                    .or_else(|| picture.get(setting.field).and_then(ipcontrol::level_value));
+                let id = device.id.clone();
+                let field = setting.field;
+                Some(
+                    Grid::new()
+                        .columns([GridLength::Pixel(130.0), GridLength::STAR, GridLength::Pixel(32.0)])
+                        .column_spacing(12.0)
+                        .children((
+                            cell(0, middle(setting.label)),
+                            cell(
+                                1,
+                                Slider::new()
+                                    .minimum(min as f64)
+                                    .maximum(max as f64)
+                                    .step_frequency(1.0)
+                                    .value(value.unwrap_or(min) as f64)
+                                    .is_enabled(value.is_some())
+                                    .automation_name(setting.label)
+                                    .on_value_changed(ctx.callback(move |value| {
+                                        Message::PictureLevelChanged(id.clone(), field, value)
+                                    })),
+                            ),
+                            cell(2, middle(value.map_or_else(|| "–".to_string(), |value| value.to_string()))),
+                        )),
+                )
+            })
+            .collect();
+        stack_spaced(4.0, rows)
+    }
     /// Brightness and input of a paired TV that is on.
     fn tv_controls(
         &self,
@@ -1003,13 +1112,6 @@ impl SamsungCompanion {
         stack(vec![
             page_header("Automation", &self.status),
             service,
-            dim(
-                "Applies to every TV. Before acting, the app reads each TV's power \
-                 state and leaves a TV that is already on or off alone. Turn OFF \
-                 runs before Windows signs out, restarts, shuts down, sleeps or \
-                 hibernates, while the network is still up. Turn ON uses IP Control \
-                 when the TV is paired and Wake-on-LAN when it does not answer.",
-            ),
             if one_column {
                 stack(vec![on, off])
             } else {

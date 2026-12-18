@@ -195,6 +195,157 @@ pub fn read_state(address: &str, token: &str) -> Result<TvState, String> {
     Ok(state)
 }
 
+// ------------------------------------------------------- Picture settings
+
+/// How a picture setting is changed.
+#[derive(Clone, Copy, Debug)]
+pub enum PictureKind {
+    /// One of these values (as the TV names them, label shown).
+    Choice(&'static [(&'static str, &'static str)]),
+    /// A whole number in this range.
+    Level(i64, i64),
+}
+
+/// A picture setting the app offers, by its IP Control method and field.
+#[derive(Clone, Copy, Debug)]
+pub struct PictureSetting {
+    pub method: &'static str,
+    pub field: &'static str,
+    pub label: &'static str,
+    pub kind: PictureKind,
+}
+
+const fn choice(
+    method: &'static str,
+    field: &'static str,
+    label: &'static str,
+    values: &'static [(&'static str, &'static str)],
+) -> PictureSetting {
+    PictureSetting { method, field, label, kind: PictureKind::Choice(values) }
+}
+
+const fn level(method: &'static str, field: &'static str, label: &'static str, min: i64, max: i64) -> PictureSetting {
+    PictureSetting { method, field, label, kind: PictureKind::Level(min, max) }
+}
+
+/// Picture mode. Its values depend on the input: an input the TV treats as
+/// a PC offers other modes than a video input (measured on an S90F).
+pub const PICTURE_MODE: PictureSetting = choice("pictureModeControl", "pictureMode", "Picture mode", &[]);
+
+/// The modes offered for the mode the TV is in now.
+pub fn picture_modes(current: &str) -> Vec<(String, String)> {
+    let pc: &[(&str, &str)] = &[("Entertainment", "Entertainment"), ("StandardPC", "Standard (PC)")];
+    let video: &[(&str, &str)] = &[
+        ("Dynamic", "Dynamic"),
+        ("Standard", "Standard"),
+        ("Movie", "Movie"),
+        ("FilmmakerMode", "Filmmaker Mode"),
+        ("Eco", "Eco"),
+    ];
+    let list = if pc.iter().any(|(value, _)| *value == current) { pc } else { video };
+    let mut modes: Vec<(String, String)> =
+        list.iter().map(|(value, label)| ((*value).to_string(), (*label).to_string())).collect();
+    // HDR variants and modes this list does not know still show.
+    if !current.is_empty() && !modes.iter().any(|(value, _)| value == current) {
+        modes.push((current.to_string(), mode_label(current)));
+    }
+    modes
+}
+
+fn mode_label(value: &str) -> String {
+    let (base, suffix) = value
+        .strip_suffix("HDR")
+        .map_or((value, ""), |base| (base, " HDR"));
+    let base = match base {
+        "FilmmakerMode" => "Filmmaker Mode",
+        "StandardPC" => "Standard (PC)",
+        other => other,
+    };
+    format!("{base}{suffix}")
+}
+
+/// Settings next to the picture mode, with the values the S90F accepts.
+pub const PICTURE_OPTIONS: [PictureSetting; 5] = [
+    choice(
+        "colorToneControl",
+        "colorTone",
+        "Color tone",
+        &[("Cool", "Cool"), ("Standard", "Standard"), ("Warm1", "Warm 1"), ("Warm2", "Warm 2")],
+    ),
+    choice("gameModeControl", "gameMode", "Game mode", &[("Off", "Off"), ("On", "On"), ("Auto", "Auto")]),
+    choice(
+        "peakBrightnessControl",
+        "peakBrightness",
+        "Peak brightness",
+        &[("Off", "Off"), ("Medium", "Medium"), ("High", "High")],
+    ),
+    choice(
+        "contrastEnhancerControl",
+        "contrastEnhancer",
+        "Contrast enhancer",
+        &[("Off", "Off"), ("Low", "Low"), ("High", "High")],
+    ),
+    choice(
+        "energySavingSolutionControl",
+        "energySavingSolution",
+        "Energy saving",
+        &[("Off", "Off"), ("On", "On")],
+    ),
+];
+
+/// Picture adjustments, with the ranges the S90F accepts.
+pub const PICTURE_LEVELS: [PictureSetting; 5] = [
+    level("contrastControl", "contrast", "Contrast", 0, 50),
+    level("brightnessControl", "brightness", "Shadow detail", -5, 5),
+    level("sharpnessControl", "sharpness", "Sharpness", 0, 20),
+    level("colorControl", "color", "Color", 0, 50),
+    level("tintControl", "tint", "Tint (G/R)", -15, 15),
+];
+
+/// The picture setting with this field name.
+pub fn picture_setting(field: &str) -> Option<PictureSetting> {
+    std::iter::once(PICTURE_MODE)
+        .chain(PICTURE_OPTIONS)
+        .chain(PICTURE_LEVELS)
+        .find(|setting| setting.field == field)
+}
+
+/// Picture values by field name, as the TV sent them.
+pub type Picture = std::collections::BTreeMap<String, Value>;
+
+/// Reads the picture mode, the options and the adjustments. A setting the
+/// TV does not answer is left out.
+pub fn read_picture(address: &str, token: &str) -> Result<Picture, String> {
+    let mut picture = Picture::new();
+    // One call for every adjustment.
+    let levels = call(address, token, "getVideoStates", None)?;
+    for setting in PICTURE_LEVELS {
+        if let Some(value) = levels.get(setting.field) {
+            picture.insert(setting.field.to_string(), value.clone());
+        }
+    }
+    for setting in std::iter::once(PICTURE_MODE).chain(PICTURE_OPTIONS) {
+        if let Ok(result) = call(address, token, setting.method, None)
+            && let Some(value) = result.get(setting.field)
+        {
+            picture.insert(setting.field.to_string(), value.clone());
+        }
+    }
+    Ok(picture)
+}
+
+/// Changes one picture setting; returns the value the TV confirmed.
+pub fn set_picture(address: &str, token: &str, setting: &PictureSetting, value: Value) -> Result<Value, String> {
+    let result = call(address, token, setting.method, Some((setting.field, value)))?;
+    field(&result, setting.field)
+}
+
+/// A level as a number; some models send numeric strings.
+pub fn level_value(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+}
 /// Values arrive as numbers or, on some models, as numeric strings.
 fn number(value: &Value) -> Result<u8, String> {
     value
@@ -217,6 +368,15 @@ mod tests {
     }
 
     #[test]
+    fn offers_the_modes_of_the_current_input() {
+        let pc = picture_modes("Entertainment");
+        assert_eq!(pc.len(), 2);
+        let video = picture_modes("StandardHDR");
+        assert!(video.iter().any(|(value, label)| value == "StandardHDR" && label == "Standard HDR"));
+        assert_eq!(level_value(&json!("-3")), Some(-3));
+    }
+
+    #[test]
     fn explains_refused_tokens() {
         assert!(describe_error(Some(-32010)).contains("Pair"));
         assert!(describe_error(Some(-32700)).contains("Pair"));
@@ -232,5 +392,57 @@ mod tests {
         let state = read_state(&address, &token).expect("read state");
         println!("{state:?}");
         assert!(state.power_on.is_some());
+    }
+
+    /// Reads the picture settings of the first paired TV with the app's own
+    /// pairing and writes each one back unchanged (nothing visible
+    /// changes). Run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn probes_picture_settings() {
+        let settings = crate::settings::load().expect("settings");
+        let credentials = crate::credentials::load().expect("credentials");
+        let device = settings.devices.first().expect("a TV");
+        let token = credentials.ip_tokens.get(&device.id).expect("paired");
+        let address = &device.address;
+        let fields = [
+            ("pictureModeControl", "pictureMode"),
+            ("colorToneControl", "colorTone"),
+            ("energySavingSolutionControl", "energySavingSolution"),
+            ("peakBrightnessControl", "peakBrightness"),
+            ("contrastEnhancerControl", "contrastEnhancer"),
+            ("gameModeControl", "gameMode"),
+            ("contrastControl", "contrast"),
+            ("brightnessControl", "brightness"),
+            ("sharpnessControl", "sharpness"),
+            ("colorControl", "color"),
+            ("tintControl", "tint"),
+        ];
+        println!("getTVStates {:?}", call(address, token, "getTVStates", None));
+        println!("getVideoStates {:?}", call(address, token, "getVideoStates", None));
+        for (method, field) in fields {
+            let read = call(address, token, method, None);
+            print!("{method} read {read:?}");
+            if let Ok(value) = &read
+                && let Some(current) = value.get(field)
+            {
+                print!(" | echo {:?}", call(address, token, method, Some((field, current.clone()))));
+            }
+            println!();
+        }
+        if let Ok(values) = std::env::var("LTF_TRY") {
+            // method:field:value1,value2 — then the original value is restored.
+            let mut parts = values.splitn(3, ':');
+            let (method, field, list) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+            let original = call(address, token, method, None).ok().and_then(|value| value.get(field).cloned());
+            for value in list.split(',') {
+                let value = value.parse::<i64>().map_or_else(|_| json!(value), |number| json!(number));
+                println!("try {method} {value} -> {:?}", call(address, token, method, Some((field, value.clone()))));
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            if let Some(original) = original {
+                println!("restore {original} -> {:?}", call(address, token, method, Some((field, original.clone()))));
+            }
+        }
     }
 }

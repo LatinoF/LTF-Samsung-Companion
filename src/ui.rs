@@ -204,6 +204,15 @@ pub enum Message {
     AutomationFired(Option<automation::Fired>),
     /// Install or remove the Windows service.
     ToggleService(bool),
+    /// Open or close a picture section of a TV's card (0 mode, 1 adjustments).
+    TogglePictureSection(String, u8),
+    PictureRead(String, Result<ipcontrol::Picture, String>),
+    /// A value picked in a picture list, by field.
+    PictureChosen(String, &'static str, Option<usize>),
+    /// A picture slider moved, by field.
+    PictureLevelChanged(String, &'static str, f64),
+    /// The TV's answer to a picture change: field, value sent, result.
+    PictureSet(String, &'static str, serde_json::Value, Result<serde_json::Value, String>),
     /// What a service change did, if anything, and its state now.
     ServiceChanged(Option<Result<String, String>>, service::State),
     /// Result of an IP Control action.
@@ -375,6 +384,14 @@ pub struct SamsungCompanion {
     /// Automations run by the session listener, to log.
     automation_fired: Arc<Mutex<Vec<automation::Fired>>>,
     pub(crate) service_state: service::State,
+    /// Picture settings read from each TV.
+    pub(crate) picture: BTreeMap<String, ipcontrol::Picture>,
+    /// Open picture sections: device id and section.
+    pub(crate) picture_open: BTreeSet<(String, u8)>,
+    picture_reading: BTreeSet<String>,
+    /// Slider values not yet confirmed by the TV.
+    pub(crate) level_target: BTreeMap<(String, &'static str), i64>,
+    level_sending: BTreeSet<(String, &'static str)>,
     pub(crate) service_busy: bool,
     /// How much of the service log is already shown.
     service_log_seen: u64,
@@ -779,6 +796,11 @@ impl SamsungCompanion {
         self.device_ticks = 0;
         for device in self.settings.devices.clone() {
             self.start_device_action(&device, DeviceAction::ReadState, true, context);
+            let open = self.picture_open.iter().any(|(id, _)| *id == device.id);
+            let on = self.tv_state.get(&device.id).is_some_and(|state| state.power_on == Some(true));
+            if open && on && self.level_sending.iter().all(|(id, _)| *id != device.id) {
+                self.read_picture(&device.id, context);
+            }
         }
     }
 
@@ -813,6 +835,44 @@ impl SamsungCompanion {
         context.spawn_background(move |_| {
             let result = ipcontrol::set_backlight(&device.address, &token, value);
             Message::BacklightSet(id, value, result)
+        });
+    }
+
+    /// Reads a TV's picture settings in the background.
+    fn read_picture(&mut self, id: &str, context: &ComponentContext<Self>) {
+        let (Some(device), Some(token)) = (
+            self.device_by_id(id).cloned(),
+            self.credentials.ip_tokens.get(id).cloned(),
+        ) else {
+            return;
+        };
+        if !self.picture_reading.insert(id.to_string()) {
+            return;
+        }
+        let id = id.to_string();
+        context.spawn_background(move |_| {
+            Message::PictureRead(id, ipcontrol::read_picture(&device.address, &token))
+        });
+    }
+
+    fn send_picture(
+        &mut self,
+        id: &str,
+        field: &'static str,
+        value: serde_json::Value,
+        context: &ComponentContext<Self>,
+    ) {
+        let (Some(device), Some(token), Some(setting)) = (
+            self.device_by_id(id).cloned(),
+            self.credentials.ip_tokens.get(id).cloned(),
+            ipcontrol::picture_setting(field),
+        ) else {
+            return;
+        };
+        let id = id.to_string();
+        context.spawn_background(move |_| {
+            let result = ipcontrol::set_picture(&device.address, &token, &setting, value.clone());
+            Message::PictureSet(id, field, value, result)
         });
     }
 
@@ -951,6 +1011,11 @@ impl Component for SamsungCompanion {
             _session_listener: session_listener,
             automation_fired,
         service_state,
+        picture: BTreeMap::new(),
+        picture_open: BTreeSet::new(),
+        picture_reading: BTreeSet::new(),
+        level_target: BTreeMap::new(),
+        level_sending: BTreeSet::new(),
         service_busy: false,
         service_log_seen,
             hide_at_start: minimized,
@@ -1121,6 +1186,112 @@ impl Component for SamsungCompanion {
             Message::TestDevice(id, action) => {
                 if let Some(device) = self.device_by_id(&id).cloned() {
                     self.start_device_action(&device, action, false, context);
+                }
+            }
+            Message::TogglePictureSection(id, section) => {
+                let key = (id.clone(), section);
+                if !self.picture_open.remove(&key) {
+                    self.picture_open.insert(key);
+                    self.read_picture(&id, context);
+                }
+            }
+            Message::PictureRead(id, result) => {
+                self.picture_reading.remove(&id);
+                match result {
+                    Ok(picture) => {
+                        self.picture.insert(id, picture);
+                    }
+                    Err(error) => {
+                        self.device_status.insert(id, error);
+                    }
+                }
+            }
+            Message::PictureChosen(id, field, index) => {
+                let Some(setting) = ipcontrol::picture_setting(field) else {
+                    return;
+                };
+                let current = self
+                    .picture
+                    .get(&id)
+                    .and_then(|picture| picture.get(field))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let values: Vec<String> = match setting.kind {
+                    ipcontrol::PictureKind::Choice([]) => ipcontrol::picture_modes(&current)
+                        .into_iter()
+                        .map(|(value, _)| value)
+                        .collect(),
+                    ipcontrol::PictureKind::Choice(values) => {
+                        values.iter().map(|(value, _)| (*value).to_string()).collect()
+                    }
+                    ipcontrol::PictureKind::Level(..) => return,
+                };
+                let Some(value) = index.and_then(|index| values.get(index)) else {
+                    return;
+                };
+                // The list also reports what it was drawn with.
+                if *value == current {
+                    return;
+                }
+                self.send_picture(&id, field, serde_json::Value::String(value.clone()), context);
+            }
+            Message::PictureLevelChanged(id, field, value) => {
+                let Some(ipcontrol::PictureSetting { kind: ipcontrol::PictureKind::Level(min, max), .. }) =
+                    ipcontrol::picture_setting(field)
+                else {
+                    return;
+                };
+                let value = (value.round() as i64).clamp(min, max);
+                let key = (id.clone(), field);
+                let shown = self.level_target.get(&key).copied().or_else(|| {
+                    self.picture
+                        .get(&id)
+                        .and_then(|picture| picture.get(field))
+                        .and_then(ipcontrol::level_value)
+                });
+                if shown == Some(value) {
+                    return;
+                }
+                self.level_target.insert(key.clone(), value);
+                if !self.level_sending.contains(&key) {
+                    self.level_sending.insert(key);
+                    self.send_picture(&id, field, serde_json::json!(value), context);
+                }
+            }
+            Message::PictureSet(id, field, sent, result) => {
+                let key = (id.clone(), field);
+                let is_level = self.level_sending.remove(&key);
+                match result {
+                    Ok(value) => {
+                        self.picture.entry(id.clone()).or_default().insert(field.to_string(), value);
+                        if is_level {
+                            match self.level_target.get(&key).copied() {
+                                Some(target) if Some(target) != ipcontrol::level_value(&sent) => {
+                                    self.level_sending.insert(key);
+                                    self.send_picture(&id, field, serde_json::json!(target), context);
+                                }
+                                _ => {
+                                    self.level_target.remove(&key);
+                                }
+                            }
+                        }
+                        // Another mode brings its own options and levels.
+                        if field == ipcontrol::PICTURE_MODE.field {
+                            self.read_picture(&id, context);
+                        }
+                    }
+                    Err(error) => {
+                        self.level_target.remove(&key);
+                        let name = self
+                            .device_by_id(&id)
+                            .map_or_else(|| "TV".to_string(), |device| device.name.clone());
+                        let label = ipcontrol::picture_setting(field).map_or(field, |setting| setting.label);
+                        self.device_status.insert(id.clone(), format!("{label}: {error}"));
+                        self.push_log(format!("{name}: {label} — {error}"));
+                        // Show what the TV really has.
+                        self.read_picture(&id, context);
+                    }
                 }
             }
             Message::ToggleService(install) => {

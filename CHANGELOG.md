@@ -1,3 +1,8 @@
+## v1.7.0 - 2026-12-18
+- **Type:** minor
+- **Description:** TV card gains collapsible Picture mode (mode, color tone, game mode, peak brightness, contrast enhancer, energy saving) and Picture adjustments (contrast, shadow detail, sharpness, color, tint) sections; Automation page explanation text removed.
+- **Notes:** Values and ranges measured on the S90F; on a PC input the TV offers only Entertainment and Standard (PC).
+
 ## v1.6.0 - 2026-12-18
 - **Type:** minor
 - **Description:** Optional Windows service (Automation page) runs the power automations even with the app closed, at boot and before forced shutdowns; its log shows in Diagnostics.
