@@ -14,6 +14,9 @@ const SETTINGS_TABS: [(&str, Icon, f64); 3] = [
 /// Height of the accent and tray icon buttons.
 const SWATCH: f64 = 40.0;
 
+/// Height shared by the app picker and its square Browse button.
+const FIELD_HEIGHT: f64 = 32.0;
+
 impl SamsungCompanion {
     pub(super) fn content_width(&self) -> f64 {
         layout::content_width(self.window_width, self.pane_open)
@@ -636,6 +639,7 @@ impl SamsungCompanion {
                     .grid_column(0)
                     .automation_name("Open app")
                     .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .height(FIELD_HEIGHT)
                     .placeholder_text(if self.running_apps.is_empty() {
                         "Looking for open apps…"
                     } else {
@@ -654,8 +658,10 @@ impl SamsungCompanion {
                         // No tooltips inside the dialog: they crash XAML at startup.
                         .automation_name("Browse for an app")
                         .min_width(0.0)
+                        .width(FIELD_HEIGHT)
+                        .height(FIELD_HEIGHT)
                         .on_click(ctx.message(Message::BrowseExceptionExe))
-                        .content(padded_xy(10.0, 8.0, small_icon(Icon::Folder))),
+                        .content(padded(0.0, small_icon(Icon::Folder))),
                 ),
             ));
         let conditions = Condition::ALL
@@ -699,7 +705,16 @@ impl SamsungCompanion {
             ),
             named(
                 "Only when the app is (none: whenever it runs)",
-                horizontal(16.0, conditions),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::STAR, GridLength::STAR])
+                    .column_spacing(12.0)
+                    .keyed_children(
+                        conditions
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, view)| KeyedView::new(index as u64, cell(index as i32, view)))
+                            .collect::<Vec<_>>(),
+                    ),
             ),
         ];
         let editing = matches!(self.exception_dialog, Some(Some(_)));

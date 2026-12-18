@@ -1,3 +1,7 @@
+## v1.2.6 - 2026-12-18
+- **Type:** patch
+- **Description:** Exception dialog: square Browse button as tall as the app picker, conditions in three even columns, fixed the Tabler filled video icon.
+
 ## v1.2.5 - 2026-12-18
 - **Type:** patch
 - **Description:** Fixed the app closing at startup: tooltips inside the exception dialog crashed the UI layer.
