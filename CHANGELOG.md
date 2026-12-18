@@ -1,3 +1,8 @@
+## v1.4.0 - 2026-12-18
+- **Type:** minor
+- **Description:** Devices page rebuilt: TVs found automatically on the network (name, model, MAC filled in), add/edit dialog, one power button that toggles with Wake-on-LAN fallback, live status, brightness and input; remote-key test tools removed.
+- **Notes:** Network search is sent from every local interface, since Windows otherwise picks one, often a virtual adapter. State refreshes every 10 seconds while the page is open.
+
 ## v1.3.0 - 2026-12-18
 - **Type:** minor
 - **Description:** TV control over Samsung IP Control (port 1516): pairing, real power on/off, panel brightness slider, HDMI input, state readout; automation uses explicit power commands.

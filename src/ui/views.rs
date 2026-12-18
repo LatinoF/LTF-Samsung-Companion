@@ -41,7 +41,7 @@ impl SamsungCompanion {
             .settings
             .devices
             .iter()
-            .filter(|device| self.credentials.tokens.contains_key(&device.id))
+            .filter(|device| self.credentials.ip_tokens.contains_key(&device.id))
             .count();
         let summary = |icon: Icon, title: &str, text: String| {
             card(stack(vec![
@@ -111,121 +111,201 @@ impl SamsungCompanion {
 
     fn devices_page(&self, ctx: &Ctx) -> View {
         let mut items = vec![page_header("Devices", &self.status)];
-        items.push(card(split_row(
-            strong("TVs").into(),
-            button(ctx, Icon::Add, "Add TV", Message::OpenDeviceForm(None)),
-        )));
+        let add = command(
+            ctx,
+            Icon::Add,
+            "Add TV",
+            Some(ButtonStyle::Accent),
+            true,
+            Message::OpenDeviceDialog(None),
+        );
         if self.settings.devices.is_empty() {
-            items.push(card(dim("No TVs added yet.")));
+            items.push(card(
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                    .column_spacing(16.0)
+                    .children((
+                        cell(0, sized_icon(Icon::Tv, 32.0)),
+                        cell(
+                            1,
+                            stack_spaced(
+                                2.0,
+                                vec![
+                                    strong("No TVs yet").into(),
+                                    dim("Add the Samsung TV you use as a monitor."),
+                                ],
+                            ),
+                        ),
+                        cell(2, add),
+                    )),
+            ));
+            return stack(items);
         }
+        let count = self.settings.devices.len();
+        items.push(split_row(
+            middle_dim(if count == 1 { "1 TV".to_string() } else { format!("{count} TVs") })
+                .into(),
+            add,
+        ));
         for device in &self.settings.devices {
             items.push(self.device_card(ctx, device));
-        }
-        if self.device_form_open {
-            items.push(self.device_form_card(ctx));
         }
         stack(items)
     }
 
     fn device_card(&self, ctx: &Ctx, device: &settings::Device) -> View {
         let busy = self.device_busy.contains(&device.id);
-        let header = split_row(
-            horizontal(
-                12.0,
+        let paired = self.credentials.ip_tokens.contains_key(&device.id);
+        let state = self.tv_state.get(&device.id).cloned().unwrap_or_default();
+        let known = self.tv_state.contains_key(&device.id);
+        let on = state.power_on == Some(true);
+        let (status, color) = if busy && !paired {
+            ("Pairing", Color::rgb(0x60, 0xA5, 0xFA))
+        } else if !known {
+            ("Checking", Color::rgb(0x9C, 0xA3, 0xAF))
+        } else if state.offline {
+            ("Offline", Color::rgb(0x9C, 0xA3, 0xAF))
+        } else if on {
+            ("On", Color::rgb(0x22, 0xC5, 0x5E))
+        } else if state.power_on == Some(false) {
+            ("Standby", Color::rgb(0xF5, 0x9E, 0x0B))
+        } else {
+            ("Unknown", Color::rgb(0x9C, 0xA3, 0xAF))
+        };
+        let pill = Border::new()
+            .corner_radius(11.0)
+            .padding(Thickness::new(10.0, 3.0, 10.0, 4.0))
+            .background(Brush::Solid(Color::argb(0x2E, color.r, color.g, color.b)))
+            .vertical_alignment(VerticalAlignment::Center)
+            .content(horizontal(
+                6.0,
                 vec![
-                    sized_icon(Icon::Tv, 24.0),
+                    Border::new()
+                        .width(8.0)
+                        .height(8.0)
+                        .corner_radius(4.0)
+                        .background(Brush::Solid(color))
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .into(),
+                    middle(status).font_size(13.0).into(),
+                ],
+            ));
+        let icon_button = |icon: Icon, label: &str, msg: Message| -> View {
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .automation_name(label)
+                .min_width(0.0)
+                .width(32.0)
+                .height(32.0)
+                .is_enabled(!busy)
+                .on_click(ctx.message(msg))
+                .content(padded(0.0, small_icon(icon)))
+                .tooltip(label)
+        };
+        let power = command(
+            ctx,
+            if on { Icon::Dark } else { Icon::Light },
+            if busy && paired {
+                "Working…"
+            } else if on {
+                "Turn off"
+            } else {
+                "Turn on"
+            },
+            None,
+            !busy,
+            Message::TestDevice(device.id.clone(), DeviceAction::TogglePower),
+        );
+        let details = [device.model.as_str(), device.address.as_str(), device.mac.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        let header = Grid::new()
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+            .column_spacing(14.0)
+            .children((
+                cell(0, sized_icon(Icon::Tv, 28.0)),
+                cell(
+                    1,
                     stack_spaced(
                         2.0,
                         vec![
-                            strong(device.name.clone()).into(),
-                            dim(format!(
-                                "{}{}",
-                                device.address,
-                                if device.mac.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!("  •  {}", device.mac)
-                                }
-                            )),
+                            strong(device.name.clone()).font_size(16.0).max_lines(1).into(),
+                            middle_dim(details).into(),
                         ],
                     ),
-                ],
-            ),
-            horizontal(
-                8.0,
-                vec![
-                    button(
-                        ctx,
-                        Icon::Tune,
-                        "Edit",
-                        Message::OpenDeviceForm(Some(device.id.clone())),
+                ),
+                cell(
+                    2,
+                    horizontal(
+                        8.0,
+                        vec![
+                            pill,
+                            power,
+                            icon_button(
+                                Icon::Tune,
+                                "Edit",
+                                Message::OpenDeviceDialog(Some(device.id.clone())),
+                            ),
+                            icon_button(
+                                Icon::Delete,
+                                "Remove",
+                                Message::AskRemoveDevice(device.id.clone()),
+                            ),
+                        ],
                     ),
-                    button(
-                        ctx,
-                        Icon::Delete,
-                        "Remove",
-                        Message::RemoveDevice(device.id.clone()),
-                    ),
-                ],
-            ),
-        );
-        let mut rows = vec![header, self.ip_control_rows(ctx, device, busy)];
-        rows.push(self.remote_key_rows(ctx, device, busy));
-        if let Some(status) = self.device_status.get(&device.id) {
-            rows.push(dim(status.clone()));
+                ),
+            ));
+        let body: View = if !paired {
+            split_row(
+                stack_spaced(
+                    2.0,
+                    vec![
+                        TextBlock::new().text("Not paired").into(),
+                        dim(
+                            "Turn on IP Remote on the TV (Settings > Connection > Network > \
+                             Expert Settings), then pair and accept the prompt on the TV.",
+                        ),
+                    ],
+                ),
+                command(
+                    ctx,
+                    Icon::Add,
+                    if busy { "Waiting for the TV…" } else { "Pair" },
+                    Some(ButtonStyle::Accent),
+                    !busy && !state.offline,
+                    Message::TestDevice(device.id.clone(), DeviceAction::PairIpControl),
+                ),
+            )
+        } else if on {
+            self.tv_controls(ctx, device, &state, busy)
+        } else if state.offline {
+            dim(if device.mac.is_empty() {
+                "Not reachable. Add its MAC address to wake it with Wake-on-LAN."
+            } else {
+                "Not reachable. Turn on wakes it with Wake-on-LAN."
+            })
+        } else if known {
+            dim("In standby. Brightness and input are available while the TV is on.")
+        } else {
+            View::empty()
+        };
+        let mut rows = vec![header, body];
+        if let Some(text) = self.device_status.get(&device.id) {
+            rows.push(middle_dim(text.clone()).into());
         }
-        card(stack_spaced(14.0, rows))
+        card(stack_spaced(16.0, rows))
     }
 
-    /// Power, brightness and input over IP Control, or how to pair it.
-    fn ip_control_rows(&self, ctx: &Ctx, device: &settings::Device, busy: bool) -> View {
-        let act = |icon: Icon, label: &str, action: DeviceAction| {
-            command(
-                ctx,
-                icon,
-                label,
-                None,
-                !busy,
-                Message::TestDevice(device.id.clone(), action),
-            )
-        };
-        if !self.credentials.ip_tokens.contains_key(&device.id) {
-            return stack_spaced(
-                8.0,
-                vec![
-                    group_title("IP Control"),
-                    dim(
-                        "Turn on IP Remote on the TV (Settings > Connection > Network > \
-                         Expert Settings), then pair and accept the prompt on the TV.",
-                    ),
-                    horizontal(8.0, vec![act(Icon::Add, "Pair", DeviceAction::PairIpControl)]),
-                ],
-            );
-        }
-        let state = self.tv_state.get(&device.id).cloned().unwrap_or_default();
-        let on = state.power_on == Some(true);
-        let state_text = match state.power_on {
-            Some(true) => "On",
-            Some(false) => "Standby",
-            None => "Unknown",
-        };
-        let power = split_row(
-            horizontal(
-                8.0,
-                vec![
-                    act(Icon::Light, "Turn on", DeviceAction::Power(true)),
-                    act(Icon::Dark, "Turn off", DeviceAction::Power(false)),
-                    act(Icon::Refresh, "Refresh", DeviceAction::ReadState),
-                ],
-            ),
-            horizontal(
-                8.0,
-                vec![
-                    middle_dim(state_text).into(),
-                    act(Icon::Add, "Pair again", DeviceAction::PairIpControl),
-                ],
-            ),
-        );
+    /// Brightness and input of a paired TV that is on.
+    fn tv_controls(
+        &self,
+        ctx: &Ctx,
+        device: &settings::Device,
+        state: &ipcontrol::TvState,
+        busy: bool,
+    ) -> View {
         let level = self
             .backlight_target
             .get(&device.id)
@@ -233,7 +313,7 @@ impl SamsungCompanion {
             .or(state.backlight);
         let id = device.id.clone();
         let brightness = Grid::new()
-            .columns([GridLength::Auto, GridLength::STAR, GridLength::Pixel(32.0)])
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Pixel(28.0)])
             .column_spacing(12.0)
             .children((
                 cell(0, small_icon(Icon::Light)),
@@ -244,7 +324,7 @@ impl SamsungCompanion {
                         .maximum(f64::from(ipcontrol::BACKLIGHT_MAX))
                         .step_frequency(1.0)
                         .value(f64::from(level.unwrap_or(0)))
-                        .is_enabled(on && level.is_some())
+                        .is_enabled(level.is_some())
                         .automation_name("Brightness")
                         .on_value_changed(ctx.callback(move |value| {
                             Message::BacklightChanged(id.clone(), value)
@@ -258,8 +338,8 @@ impl SamsungCompanion {
         let id = device.id.clone();
         let input = ComboBox::new()
             .automation_name("Input")
-            .width(160.0)
-            .is_enabled(on && !busy)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .is_enabled(!busy)
             .placeholder_text("Input")
             .items_source(ipcontrol::INPUTS.to_vec())
             .selected_index(
@@ -269,152 +349,164 @@ impl SamsungCompanion {
                     .and_then(|input| ipcontrol::INPUTS.iter().position(|item| *item == input)),
             )
             .on_selection_changed(ctx.callback(move |index| Message::InputChosen(id.clone(), index)));
-        stack_spaced(
-            8.0,
-            vec![
-                group_title("IP Control"),
-                power,
-                named("Brightness", brightness),
-                named("Input", input),
-            ],
-        )
+        Grid::new()
+            .columns([GridLength::Star(2.0), GridLength::STAR])
+            .column_spacing(24.0)
+            .children((
+                Border::new().grid_column(0).content(named("Brightness", brightness)),
+                Border::new().grid_column(1).content(named("Input", input)),
+            ))
     }
 
-    /// Remote keys over the remote-control channel, kept for testing.
-    fn remote_key_rows(&self, ctx: &Ctx, device: &settings::Device, busy: bool) -> View {
-        let paired = self.credentials.tokens.contains_key(&device.id);
-        let test = |icon: Icon, label: &str, action: DeviceAction| {
-            command(
-                ctx,
-                icon,
-                label,
-                None,
-                !busy,
-                Message::TestDevice(device.id.clone(), action),
+    /// Add or change a TV: found on the network, or by its address.
+    fn device_dialog(&self, ctx: &Ctx) -> View {
+        let editing = self.editing_device.is_some();
+        let square = |icon: Icon, label: &str, enabled: bool, msg: Message| -> View {
+            Border::new().grid_column(1).content(
+                Button::new()
+                    .automation_name(label)
+                    .min_width(0.0)
+                    .width(FIELD_HEIGHT)
+                    .height(FIELD_HEIGHT)
+                    .is_enabled(enabled)
+                    .on_click(ctx.message(msg))
+                    .content(padded(0.0, small_icon(icon))),
             )
         };
-        let buttons = horizontal(
-            8.0,
-            vec![
-                test(Icon::Info, "Fetch info", DeviceAction::FetchInfo),
-                test(Icon::Light, "Wake (WoL)", DeviceAction::WakeOnLan),
-                test(
-                    Icon::Test,
-                    "Send KEY_POWER",
-                    DeviceAction::SendKey("KEY_POWER".into()),
-                ),
-            ],
-        );
-        let custom_key = self
-            .custom_key_inputs
-            .get(&device.id)
-            .cloned()
-            .unwrap_or_default();
-        let custom_row = {
-            let id = device.id.clone();
-            Grid::new()
+        let mut content = Vec::new();
+        if !editing {
+            let selected = self
+                .found_tvs
+                .iter()
+                .position(|tv| tv.address == self.device_address_input.trim());
+            let picker = Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])
                 .column_spacing(8.0)
                 .children((
-                    text_field(
-                        "Custom key, for example KEY_GAME or KEY_AMBIENT",
-                        "Custom KEY_* to try",
-                        &custom_key,
-                        ctx.callback(move |value| Message::CustomKeyChanged(id.clone(), value)),
-                    ),
-                    cell(
-                        1,
-                        command(
-                            ctx,
-                            Icon::Play,
-                            "Send",
-                            None,
-                            !busy && !custom_key.trim().is_empty(),
-                            Message::TestDevice(
-                                device.id.clone(),
-                                DeviceAction::SendKey(custom_key.trim().to_string()),
-                            ),
-                        ),
-                    ),
-                ))
-        };
-        stack_spaced(
-            8.0,
-            vec![
-                split_row(
-                    group_title("Remote keys"),
-                    middle_dim(if paired { "Paired" } else { "Not paired" }).into(),
+                    ComboBox::new()
+                        .grid_column(0)
+                        .automation_name("TVs on your network")
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .height(FIELD_HEIGHT)
+                        .placeholder_text(if self.scanning {
+                            "Searching your network…"
+                        } else if self.found_tvs.is_empty() {
+                            "No new TVs found; enter the address below"
+                        } else {
+                            "Choose a TV"
+                        })
+                        .items_source(
+                            self.found_tvs
+                                .iter()
+                                .map(samsung::FoundTv::label)
+                                .collect::<Vec<_>>(),
+                        )
+                        .selected_index(selected)
+                        .on_selection_changed(ctx.callback(Message::FoundTvChosen)),
+                    square(Icon::Refresh, "Search again", !self.scanning, Message::ScanForTvs),
+                ));
+            content.push(named("On your network", picker));
+        }
+        let address_valid = self
+            .device_address_input
+            .trim()
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok();
+        let address = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                Border::new().grid_column(0).content(text_field(
+                    "TV IP address",
+                    "192.168.1.100",
+                    &self.device_address_input,
+                    ctx.callback(Message::DeviceAddressChanged),
+                )),
+                square(
+                    Icon::Search,
+                    "Find the TV at this address",
+                    address_valid && !self.detecting,
+                    Message::DetectTv,
                 ),
-                buttons,
-                custom_row,
-            ],
-        )
-    }
-
-    fn device_form_card(&self, ctx: &Ctx) -> View {
-        let title = if self.editing_device.is_some() {
-            "Edit TV"
-        } else {
-            "Add TV"
-        };
-        let mut items: Vec<View> = vec![strong(title).into()];
-        items.push(columns(
-            self.content_width() - 42.0,
-            3,
-            vec![
-                named(
-                    "Name",
-                    text_field(
-                        "TV name",
-                        "Living room TV",
-                        &self.device_name_input,
-                        ctx.callback(Message::DeviceNameChanged),
-                    ),
-                ),
-                named(
-                    "IP address",
-                    text_field(
-                        "TV IP address",
-                        "192.168.1.100",
-                        &self.device_address_input,
-                        ctx.callback(Message::DeviceAddressChanged),
-                    ),
-                ),
-                named(
-                    "MAC address (optional, for Wake-on-LAN)",
-                    text_field(
-                        "TV MAC address",
-                        "AA-BB-CC-DD-EE-FF",
-                        &self.device_mac_input,
-                        ctx.callback(Message::DeviceMacChanged),
-                    ),
-                ),
-            ],
+            ));
+        content.push(named("IP address", address));
+        content.push(named(
+            "Name",
+            text_field(
+                "TV name",
+                "Living room TV",
+                &self.device_name_input,
+                ctx.callback(Message::DeviceNameChanged),
+            ),
         ));
-        if !self.device_validation_message.is_empty() {
-            items.push(
+        content.push(named(
+            "MAC address",
+            text_field(
+                "TV MAC address",
+                "Filled in when the TV is found",
+                &self.device_mac_input,
+                ctx.callback(Message::DeviceMacChanged),
+            ),
+        ));
+        let typed = !self.device_address_input.trim().is_empty();
+        let problem = if !self.device_validation_message.is_empty() {
+            Some(self.device_validation_message.clone())
+        } else if self.detecting {
+            None
+        } else if typed && !address_valid {
+            Some("Enter a valid IPv4 address".to_string())
+        } else if !self.device_mac_input.trim().is_empty()
+            && crate::wol::parse_mac(self.device_mac_input.trim()).is_err()
+        {
+            Some("Enter the MAC address as AA:BB:CC:DD:EE:FF".to_string())
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            content.push(
                 TextBlock::new()
-                    .text(self.device_validation_message.clone())
+                    .text(problem)
                     .foreground(Brush::Theme(ThemeBrush::SystemCritical))
                     .text_wrapping(TextWrapping::Wrap)
                     .into(),
             );
+        } else if self.detecting {
+            content.push(dim("Looking for the TV…"));
+        } else if !self.device_model_input.is_empty() {
+            content.push(dim(format!("Found {}", self.device_model_input)));
         }
-        items.push(horizontal(
-            8.0,
-            vec![
-                command(
-                    ctx,
-                    Icon::Save,
-                    "Save TV",
-                    Some(ButtonStyle::Accent),
-                    true,
-                    Message::SaveDevice,
-                ),
-                button(ctx, Icon::Cancel, "Cancel", Message::CloseDeviceForm),
-            ],
-        ));
-        card(stack(items))
+        dialog(Dialog {
+            open: self.device_dialog_open,
+            title: if editing { "Edit TV" } else { "Add TV" },
+            width: 460.0,
+            content: stack_spaced(12.0, content),
+            primary: Some((
+                if editing { Icon::Save } else { Icon::Add },
+                if editing { "Save" } else { "Add" },
+                self.validate_device_form().is_ok(),
+            )),
+            close: "Cancel",
+            closed: ctx.callback(Message::DeviceDialogClosed),
+        })
+    }
+
+    fn remove_device_dialog(&self, ctx: &Ctx) -> View {
+        let name = self
+            .remove_device
+            .as_deref()
+            .and_then(|id| self.device_by_id(id))
+            .map_or_else(|| "this TV".to_string(), |device| device.name.clone());
+        dialog(Dialog {
+            open: self.remove_device.is_some(),
+            title: "Remove TV?",
+            width: 400.0,
+            content: label(format!(
+                "{name} and its pairing are removed from this PC. You can add it again later."
+            )),
+            primary: Some((Icon::Delete, "Remove", true)),
+            close: "Cancel",
+            closed: ctx.callback(Message::RemoveDialogClosed),
+        })
     }
 
     // -------------------------------------------------------- Protection
@@ -1420,6 +1512,8 @@ impl SamsungCompanion {
             self.export_dialog(ctx),
             self.import_dialog(ctx),
             self.exception_dialog(ctx),
+            self.device_dialog(ctx),
+            self.remove_device_dialog(ctx),
             View::component::<ColorPicker>(PickerInput {
                 color: self.color_pick,
                 closed: ctx.callback(Message::ColorPicked),

@@ -22,11 +22,14 @@ pub const ACCENT_PRESETS: [(&str, &str); 12] = [
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Device {
     pub id: String,
     pub name: String,
     pub address: String,
     pub mac: String,
+    /// Model name reported by the TV, shown on its card.
+    pub model: String,
 }
 
 /// One user-added exception to idle protection, matched against running

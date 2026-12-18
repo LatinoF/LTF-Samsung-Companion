@@ -25,6 +25,8 @@ pub struct TvState {
     pub power_on: Option<bool>,
     pub backlight: Option<u8>,
     pub input: Option<String>,
+    /// The TV did not answer at all.
+    pub offline: bool,
 }
 
 fn client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {

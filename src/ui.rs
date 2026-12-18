@@ -155,34 +155,25 @@ enum Direction {
     TurnOff,
 }
 
-/// A manual capability probe sent to one TV. `SendKey` covers both the
-/// candidate commands offered as buttons (KEY_POWER, KEY_PANNEL_POWER) and
-/// anything typed into the custom-key field, since none of this is a
-/// verified capability yet.
+/// An action on one TV, run in the background.
 #[derive(Clone, Debug)]
 pub(crate) enum DeviceAction {
-    FetchInfo,
-    WakeOnLan,
-    SendKey(String),
     /// Asks the TV for an IP Control token; the TV shows an Allow prompt.
     PairIpControl,
-    /// Reads power, brightness and input over IP Control.
+    /// Reads power, brightness and input.
     ReadState,
-    /// Turns the TV on or off over IP Control.
-    Power(bool),
+    /// Turns the TV off when it is on, on otherwise, with Wake-on-LAN as
+    /// the fallback when it does not answer.
+    TogglePower,
     SetInput(String),
 }
 
 impl DeviceAction {
     fn label(&self) -> String {
         match self {
-            DeviceAction::FetchInfo => "Fetch info".into(),
-            DeviceAction::WakeOnLan => "Wake (WoL)".into(),
-            DeviceAction::SendKey(key) => format!("Send {key}"),
-            DeviceAction::PairIpControl => "Pair IP Control".into(),
+            DeviceAction::PairIpControl => "Pair".into(),
             DeviceAction::ReadState => "Read state".into(),
-            DeviceAction::Power(true) => "Turn on".into(),
-            DeviceAction::Power(false) => "Turn off".into(),
+            DeviceAction::TogglePower => "Power".into(),
             DeviceAction::SetInput(input) => format!("Switch to {input}"),
         }
     }
@@ -197,16 +188,24 @@ pub enum Message {
     WindowResized(WindowSize),
     ColorScheme(bool),
 
-    OpenDeviceForm(Option<String>),
-    CloseDeviceForm,
+    /// Opens the TV dialog, to add one or to change the one with this id.
+    OpenDeviceDialog(Option<String>),
+    DeviceDialogClosed(ContentDialogResult),
     DeviceNameChanged(String),
     DeviceAddressChanged(String),
     DeviceMacChanged(String),
-    SaveDevice,
-    RemoveDevice(String),
+    ScanForTvs,
+    TvsFound(Vec<samsung::FoundTv>),
+    FoundTvChosen(Option<usize>),
+    /// Asks the TV at the typed address for its name, model and MAC.
+    DetectTv,
+    TvDetected(String, Result<samsung::FoundTv, String>),
+    AskRemoveDevice(String),
+    RemoveDialogClosed(ContentDialogResult),
     TestDevice(String, DeviceAction),
+    /// Result of an automation action: device id, label, outcome and a new
+    /// remote-control token.
     TestDeviceResult(String, String, Result<String, String>, Option<String>),
-    CustomKeyChanged(String, String),
     /// Result of an IP Control action.
     IpControlDone(Box<IpDone>),
     /// Brightness slider moved, by device id.
@@ -299,7 +298,11 @@ pub struct IpDone {
     outcome: Result<String, String>,
     /// New IP Control token, after pairing.
     token: Option<String>,
+    /// New remote-control token, when a key was sent.
+    key_token: Option<String>,
     state: Option<ipcontrol::TvState>,
+    /// Background refresh: nothing is logged.
+    quiet: bool,
 }
 
 pub struct SamsungCompanion {
@@ -313,15 +316,26 @@ pub struct SamsungCompanion {
     credentials: credentials::Credentials,
     status: String,
 
-    device_form_open: bool,
+    device_dialog_open: bool,
     editing_device: Option<String>,
     device_name_input: String,
     device_address_input: String,
     device_mac_input: String,
+    /// Model reported by the TV at the typed address.
+    device_model_input: String,
     device_validation_message: String,
     device_busy: BTreeSet<String>,
     device_status: BTreeMap<String, String>,
-    custom_key_inputs: BTreeMap<String, String>,
+    /// TVs found on the network for the add dialog.
+    found_tvs: Vec<samsung::FoundTv>,
+    scanning: bool,
+    detecting: bool,
+    /// TV waiting for confirmation of its removal.
+    remove_device: Option<String>,
+    /// TVs with a background state read on its way.
+    reading: BTreeSet<String>,
+    /// Ticks since the TV states were last read.
+    device_ticks: u32,
     /// Last state read over IP Control, by device id.
     tv_state: BTreeMap<String, ipcontrol::TvState>,
     /// Brightness wanted by the slider and not yet confirmed by the TV.
@@ -677,67 +691,98 @@ impl SamsungCompanion {
         }
     }
 
-    /// Starts an IP Control action in the background. Returns false for
-    /// actions that do not use IP Control, or when the TV is not paired.
-    fn start_ip_action(
+    /// Runs an action on one TV in the background. `quiet` actions are
+    /// background refreshes: they neither block the card nor log.
+    fn start_device_action(
         &mut self,
         device: &settings::Device,
-        action: &DeviceAction,
+        action: DeviceAction,
+        quiet: bool,
         context: &ComponentContext<Self>,
-    ) -> bool {
-        let pairing = matches!(action, DeviceAction::PairIpControl);
-        let uses_ip = pairing
-            || matches!(
-                action,
-                DeviceAction::ReadState | DeviceAction::Power(_) | DeviceAction::SetInput(_)
-            );
-        let token = self.credentials.ip_tokens.get(&device.id).cloned();
-        if !uses_ip || (token.is_none() && !pairing) {
-            return false;
+    ) {
+        if quiet {
+            if self.device_busy.contains(&device.id) || !self.reading.insert(device.id.clone()) {
+                return;
+            }
+        } else {
+            self.device_busy.insert(device.id.clone());
         }
-        let token = token.unwrap_or_default();
-        self.device_busy.insert(device.id.clone());
-        let address = device.address.clone();
-        let id = device.id.clone();
+        let ip_token = self.credentials.ip_tokens.get(&device.id).cloned();
+        let key_token = self.credentials.tokens.get(&device.id).cloned();
+        let device = device.clone();
         let label = action.label();
-        let action = action.clone();
         context.spawn_background(move |_| {
             let mut done = IpDone {
-                id,
+                id: device.id.clone(),
                 label,
                 outcome: Ok(String::new()),
                 token: None,
+                key_token: None,
                 state: None,
+                quiet,
             };
-            let read = |token: &str| ipcontrol::read_state(&address, token).ok();
+            let address = &device.address;
             done.outcome = match action {
-                DeviceAction::PairIpControl => ipcontrol::pair(&address).map(|token| {
-                    done.state = read(&token);
+                DeviceAction::PairIpControl => ipcontrol::pair(address).map(|token| {
+                    done.state = Some(read_tv(&device, Some(&token)));
                     done.token = Some(token);
                     "Paired".to_string()
                 }),
-                DeviceAction::ReadState => ipcontrol::read_state(&address, &token).map(|state| {
+                DeviceAction::ReadState => {
+                    let state = read_tv(&device, ip_token.as_deref());
                     let text = describe_state(&state);
                     done.state = Some(state);
-                    text
-                }),
-                DeviceAction::Power(on) => ipcontrol::set_power(&address, &token, on).map(|()| {
-                    // The TV takes a moment to report the new state.
-                    std::thread::sleep(Duration::from_secs(3));
-                    done.state = read(&token);
-                    if on { "Turned on" } else { "Turned off" }.to_string()
-                }),
-                DeviceAction::SetInput(input) => ipcontrol::set_input(&address, &token, &input).map(|()| {
-                    done.state = read(&token);
-                    format!("Switched to {input}")
-                }),
-                _ => Err("Not an IP Control action".into()),
+                    Ok(text)
+                }
+                DeviceAction::TogglePower => {
+                    let (outcome, state) = toggle_power(
+                        &device,
+                        ip_token.as_deref(),
+                        key_token.as_deref(),
+                        &mut done.key_token,
+                    );
+                    done.state = Some(state);
+                    outcome
+                }
+                DeviceAction::SetInput(input) => match ip_token.as_deref() {
+                    Some(token) => ipcontrol::set_input(address, token, &input).map(|()| {
+                        done.state = Some(read_tv(&device, Some(token)));
+                        format!("Switched to {input}")
+                    }),
+                    None => Err("Pair the TV to change its input".into()),
+                },
             };
             Message::IpControlDone(Box::new(done))
         });
-        true
     }
 
+    /// Reads every TV's state in the background.
+    fn refresh_devices(&mut self, context: &ComponentContext<Self>) {
+        self.device_ticks = 0;
+        for device in self.settings.devices.clone() {
+            self.start_device_action(&device, DeviceAction::ReadState, true, context);
+        }
+    }
+
+    fn start_scan(&mut self, context: &ComponentContext<Self>) {
+        if std::mem::replace(&mut self.scanning, true) {
+            return;
+        }
+        context.spawn_background(|_| Message::TvsFound(samsung::discover(Duration::from_secs(3))));
+    }
+
+    /// Fills the TV dialog from what the TV reported, keeping a typed name.
+    fn fill_device_form(&mut self, tv: &samsung::FoundTv) {
+        self.device_address_input = tv.address.clone();
+        if self.device_name_input.trim().is_empty() && !tv.name.is_empty() {
+            self.device_name_input = tv.name.clone();
+        }
+        if !tv.mac.is_empty() {
+            self.device_mac_input = tv.mac.clone();
+        }
+        self.device_model_input = tv.model.clone();
+        self.device_validation_message.clear();
+    }
     fn send_backlight(&mut self, id: &str, value: u8, context: &ComponentContext<Self>) {
         let (Some(device), Some(token)) = (
             self.device_by_id(id).cloned(),
@@ -778,6 +823,7 @@ impl SamsungCompanion {
             name: name.to_string(),
             address: address.to_string(),
             mac: mac.to_string(),
+            model: self.device_model_input.trim().to_string(),
         })
     }
 }
@@ -854,15 +900,21 @@ impl Component for SamsungCompanion {
                 .or(font_error)
                 .or(accent_error)
                 .unwrap_or_default(),
-            device_form_open: false,
+            device_dialog_open: false,
             editing_device: None,
             device_name_input: String::new(),
             device_address_input: String::new(),
             device_mac_input: String::new(),
+            device_model_input: String::new(),
             device_validation_message: String::new(),
             device_busy: BTreeSet::new(),
             device_status: BTreeMap::new(),
-            custom_key_inputs: BTreeMap::new(),
+            found_tvs: Vec::new(),
+            scanning: false,
+            detecting: false,
+            remove_device: None,
+            reading: BTreeSet::new(),
+            device_ticks: 0,
             tv_state: BTreeMap::new(),
             backlight_target: BTreeMap::new(),
             backlight_sending: BTreeSet::new(),
@@ -903,6 +955,9 @@ impl Component for SamsungCompanion {
             Message::NavSelection(tag) => {
                 if let Some(page) = tag.as_deref().and_then(Page::from_tag) {
                     self.page = page;
+                    if page == Page::Devices {
+                        self.refresh_devices(context);
+                    }
                 }
             }
             Message::Navigate(tag) => {
@@ -914,8 +969,8 @@ impl Component for SamsungCompanion {
             Message::WindowResized(size) => self.window_width = size.width,
             Message::ColorScheme(dark) => self.is_dark = dark,
 
-            Message::OpenDeviceForm(id) => {
-                self.device_form_open = true;
+            Message::OpenDeviceDialog(id) => {
+                self.device_dialog_open = true;
                 self.device_validation_message.clear();
                 let found = id.as_deref().and_then(|id| self.device_by_id(id)).cloned();
                 match found {
@@ -924,40 +979,118 @@ impl Component for SamsungCompanion {
                         self.device_name_input = device.name.clone();
                         self.device_address_input = device.address.clone();
                         self.device_mac_input = device.mac.clone();
+                        self.device_model_input = device.model.clone();
                     }
                     None => {
                         self.editing_device = None;
                         self.device_name_input.clear();
                         self.device_address_input.clear();
                         self.device_mac_input.clear();
+                        self.device_model_input.clear();
+                        self.found_tvs.clear();
+                        self.start_scan(context);
                     }
                 }
             }
-            Message::CloseDeviceForm => self.device_form_open = false,
-            Message::DeviceNameChanged(value) => self.device_name_input = value,
-            Message::DeviceAddressChanged(value) => self.device_address_input = value,
-            Message::DeviceMacChanged(value) => self.device_mac_input = value,
-            Message::SaveDevice => match self.validate_device_form() {
-                Ok(device) => {
-                    match self.editing_device.clone() {
-                        Some(id) => {
-                            if let Some(existing) =
-                                self.settings.devices.iter_mut().find(|d| d.id == id)
-                            {
-                                *existing = device;
-                            }
-                        }
-                        None => self.settings.devices.push(device),
-                    }
-                    self.device_form_open = false;
-                    self.save_settings();
+            Message::DeviceDialogClosed(result) => {
+                // Reported once per way of closing; only the first counts.
+                if !std::mem::take(&mut self.device_dialog_open) {
+                    return;
                 }
-                Err(error) => self.device_validation_message = error,
-            },
-            Message::RemoveDevice(id) => {
+                if result != ContentDialogResult::Primary {
+                    return;
+                }
+                let Ok(device) = self.validate_device_form() else {
+                    return;
+                };
+                let id = device.id.clone();
+                match self.editing_device.clone() {
+                    Some(editing) => {
+                        if let Some(existing) =
+                            self.settings.devices.iter_mut().find(|d| d.id == editing)
+                        {
+                            *existing = device.clone();
+                        }
+                    }
+                    None => self.settings.devices.push(device.clone()),
+                }
+                self.save_settings();
+                if self.credentials.ip_tokens.contains_key(&id) {
+                    self.start_device_action(&device, DeviceAction::ReadState, true, context);
+                } else {
+                    self.device_status
+                        .insert(id, "Accept the prompt on the TV to pair it".into());
+                    self.start_device_action(&device, DeviceAction::PairIpControl, false, context);
+                }
+            }
+            Message::DeviceNameChanged(value) => self.device_name_input = value,
+            Message::DeviceAddressChanged(value) => {
+                if value.trim() != self.device_address_input.trim() {
+                    self.device_model_input.clear();
+                }
+                self.device_address_input = value;
+                self.device_validation_message.clear();
+            }
+            Message::DeviceMacChanged(value) => self.device_mac_input = value,
+            Message::ScanForTvs => self.start_scan(context),
+            Message::TvsFound(found) => {
+                self.scanning = false;
+                let known: BTreeSet<String> = self
+                    .settings
+                    .devices
+                    .iter()
+                    .map(|device| device.address.clone())
+                    .collect();
+                self.found_tvs = found
+                    .into_iter()
+                    .filter(|tv| !known.contains(&tv.address))
+                    .collect();
+                if self.device_dialog_open
+                    && self.editing_device.is_none()
+                    && self.device_address_input.trim().is_empty()
+                    && let [only] = self.found_tvs.as_slice()
+                {
+                    let only = only.clone();
+                    self.fill_device_form(&only);
+                }
+            }
+            Message::FoundTvChosen(index) => {
+                if let Some(tv) = index.and_then(|index| self.found_tvs.get(index)).cloned() {
+                    self.fill_device_form(&tv);
+                }
+            }
+            Message::DetectTv => {
+                let address = self.device_address_input.trim().to_string();
+                if self.detecting || address.parse::<std::net::Ipv4Addr>().is_err() {
+                    return;
+                }
+                self.detecting = true;
+                self.device_validation_message.clear();
+                context.spawn_background(move |_| {
+                    let result = samsung::identify(&address);
+                    Message::TvDetected(address, result)
+                });
+            }
+            Message::TvDetected(address, result) => {
+                self.detecting = false;
+                if address != self.device_address_input.trim() {
+                    return;
+                }
+                match result {
+                    Ok(tv) => self.fill_device_form(&tv),
+                    Err(error) => self.device_validation_message = error,
+                }
+            }
+            Message::AskRemoveDevice(id) => self.remove_device = Some(id),
+            Message::RemoveDialogClosed(result) => {
+                let Some(id) = self.remove_device.take() else {
+                    return;
+                };
+                if result != ContentDialogResult::Primary {
+                    return;
+                }
                 self.settings.devices.retain(|device| device.id != id);
                 self.device_status.remove(&id);
-                self.custom_key_inputs.remove(&id);
                 self.credentials.tokens.remove(&id);
                 self.credentials.ip_tokens.remove(&id);
                 self.tv_state.remove(&id);
@@ -965,67 +1098,12 @@ impl Component for SamsungCompanion {
                 self.save_settings();
                 self.save_credentials();
             }
-            Message::CustomKeyChanged(id, value) => {
-                self.custom_key_inputs.insert(id, value);
-            }
             Message::TestDevice(id, action) => {
-                let Some(device) = self.device_by_id(&id).cloned() else {
-                    return;
-                };
-                if self.start_ip_action(&device, &action, context) {
-                    return;
+                if let Some(device) = self.device_by_id(&id).cloned() {
+                    self.start_device_action(&device, action, false, context);
                 }
-                self.device_busy.insert(id.clone());
-                let token = self.credentials.tokens.get(&id).cloned();
-                let label = action.label();
-                let device_id = id.clone();
-                context.spawn_background(move |_| {
-                    let (outcome, new_token): (Result<String, String>, Option<String>) =
-                        match &action {
-                            DeviceAction::FetchInfo => (
-                                samsung::fetch_info(&device.address, Duration::from_secs(5)).map(
-                                    |info| {
-                                        format!(
-                                            "{} — {} (Tizen {}, Wi-Fi MAC {}, token auth {})",
-                                            info.name().unwrap_or("unknown"),
-                                            info.model().unwrap_or("unknown"),
-                                            info.tizen_version().unwrap_or("unknown"),
-                                            info.wifi_mac().unwrap_or("unknown"),
-                                            if info.token_auth_support() {
-                                                "supported"
-                                            } else {
-                                                "not supported"
-                                            }
-                                        )
-                                    },
-                                ),
-                                None,
-                            ),
-                            DeviceAction::WakeOnLan => (
-                                if device.mac.trim().is_empty() {
-                                    Err("No MAC address configured for this TV".into())
-                                } else {
-                                    wol::wake(&device.mac).map(|()| "Magic packet sent".to_string())
-                                },
-                                None,
-                            ),
-                            DeviceAction::SendKey(key) => match samsung::send_key(
-                                &device.address,
-                                token.as_deref(),
-                                key,
-                                APP_NAME,
-                                Duration::from_secs(20),
-                            ) {
-                                Ok(result) => (Ok(format!("Sent {key}")), result.new_token),
-                                Err(error) => (Err(error), None),
-                            },
-                            _ => (Err("Handled over IP Control".into()), None),
-                        };
-                    Message::TestDeviceResult(device_id, label, outcome, new_token)
-                });
             }
             Message::TestDeviceResult(id, label, outcome, new_token) => {
-                self.device_busy.remove(&id);
                 let device_name = self
                     .device_by_id(&id)
                     .map_or_else(|| "TV".to_string(), |device| device.name.clone());
@@ -1040,16 +1118,25 @@ impl Component for SamsungCompanion {
                 self.device_status.insert(id, text.clone());
                 self.push_log(format!("{device_name}: {label} — {text}"));
             }
-
             Message::IpControlDone(done) => {
-                let IpDone { id, label, outcome, token, state } = *done;
-                self.device_busy.remove(&id);
+                let IpDone { id, label, outcome, token, key_token, state, quiet } = *done;
+                self.reading.remove(&id);
+                if !quiet {
+                    self.device_busy.remove(&id);
+                }
                 if let Some(token) = token {
                     self.credentials.ip_tokens.insert(id.clone(), token);
                     self.save_credentials();
                 }
+                if let Some(token) = key_token {
+                    self.credentials.tokens.insert(id.clone(), token);
+                    self.save_credentials();
+                }
                 if let Some(state) = state {
                     self.tv_state.insert(id.clone(), state);
+                }
+                if quiet {
+                    return;
                 }
                 let device_name = self
                     .device_by_id(&id)
@@ -1107,7 +1194,8 @@ impl Component for SamsungCompanion {
                     return;
                 }
                 if let Some(device) = self.device_by_id(&id).cloned() {
-                    self.start_ip_action(&device, &DeviceAction::SetInput((*input).to_string()), context);
+                    let action = DeviceAction::SetInput((*input).to_string());
+                    self.start_device_action(&device, action, false, context);
                 }
             }
 
@@ -1602,12 +1690,15 @@ impl Component for SamsungCompanion {
             Message::Tick => {
                 self.tick_pending = false;
                 self.run_idle_check(context);
+                self.device_ticks += 1;
+                // Every 10 seconds while the Devices page is open.
+                if self.page == Page::Devices && self.device_ticks >= 5 {
+                    self.refresh_devices(context);
+                }
                 self.schedule_tick(context);
             }
             Message::AppStarted => {
-                for device in self.settings.devices.clone() {
-                    self.start_ip_action(&device, &DeviceAction::ReadState, context);
-                }
+                self.refresh_devices(context);
                 self.fire_automation(Direction::TurnOn, "startup", "Windows started", context);
                 self.fire_automation(Direction::TurnOn, "login", "the user logged in", context);
             }
@@ -1867,7 +1958,8 @@ fn describe_state(state: &ipcontrol::TvState) -> String {
     }
 }
 
-/// Turns one TV on or off for an automation trigger; see `fire_automation`.
+/// Turns one TV on or off: IP Control first, then Wake-on-LAN to turn it
+/// on, or `KEY_POWER` (a toggle) only when the TV reports the opposite state.
 fn automation_power(
     device: &settings::Device,
     ip_token: Option<&str>,
@@ -1884,14 +1976,87 @@ fn automation_power(
             Err(_) => {}
         }
     }
-    if on {
-        return wol::wake(&device.mac).map(|()| "Magic packet sent".to_string());
+    let state = samsung::fetch_info(&device.address, Duration::from_secs(4))
+        .ok()
+        .and_then(|info| info.power_state().map(str::to_string));
+    match (on, state.as_deref()) {
+        (true, Some("on")) => return Ok("Already on".into()),
+        (false, Some("standby") | None) => return Ok("Already off".into()),
+        // Not answering at all: only Wake-on-LAN can reach it.
+        (true, None) => {
+            return if has_mac {
+                wol::wake(&device.mac).map(|()| "Woke it with Wake-on-LAN".to_string())
+            } else {
+                Err("The TV is not reachable and has no MAC address for Wake-on-LAN".into())
+            };
+        }
+        _ => {}
     }
-    let info = samsung::fetch_info(&device.address, Duration::from_secs(4))?;
-    if info.power_state() != Some("on") {
-        return Ok("Already off".into());
+    match samsung::send_key(&device.address, key_token, "KEY_POWER", APP_NAME, Duration::from_secs(8)) {
+        Ok(result) => {
+            *new_key_token = result.new_token;
+            Ok("Sent KEY_POWER".into())
+        }
+        Err(_) if on && has_mac => {
+            wol::wake(&device.mac).map(|()| "Woke it with Wake-on-LAN".to_string())
+        }
+        Err(error) => Err(error),
     }
-    let result = samsung::send_key(&device.address, key_token, "KEY_POWER", APP_NAME, Duration::from_secs(5))?;
-    *new_key_token = result.new_token;
-    Ok("Sent KEY_POWER".into())
+}
+
+/// Power, brightness and input, over IP Control when paired, otherwise the
+/// power state from the TV's status page.
+fn read_tv(device: &settings::Device, ip_token: Option<&str>) -> ipcontrol::TvState {
+    if let Some(token) = ip_token
+        && let Ok(state) = ipcontrol::read_state(&device.address, token)
+    {
+        return state;
+    }
+    match samsung::fetch_info(&device.address, Duration::from_secs(3)) {
+        Ok(info) => ipcontrol::TvState {
+            power_on: info.power_state().map(|state| state == "on"),
+            ..ipcontrol::TvState::default()
+        },
+        Err(_) => ipcontrol::TvState {
+            offline: true,
+            ..ipcontrol::TvState::default()
+        },
+    }
+}
+
+/// Turns the TV off when it is on and on otherwise, then waits until it
+/// reports the new state.
+fn toggle_power(
+    device: &settings::Device,
+    ip_token: Option<&str>,
+    key_token: Option<&str>,
+    new_key_token: &mut Option<String>,
+) -> (Result<String, String>, ipcontrol::TvState) {
+    let before = read_tv(device, ip_token);
+    let on = before.power_on != Some(true);
+    let outcome = automation_power(device, ip_token, key_token, on, new_key_token);
+    if outcome.is_err() {
+        return (outcome, before);
+    }
+    // Waking from deep standby over Wake-on-LAN takes longer.
+    let patience = if before.offline { 30 } else { 12 };
+    let started = std::time::Instant::now();
+    let mut state = before;
+    let mut nudged = false;
+    while started.elapsed() < Duration::from_secs(patience) {
+        std::thread::sleep(Duration::from_millis(1500));
+        state = read_tv(device, ip_token);
+        if state.power_on == Some(on) {
+            break;
+        }
+        // After Wake-on-LAN the TV can come up in standby: ask once more.
+        if on
+            && !nudged
+            && state.power_on == Some(false)
+            && let Some(token) = ip_token
+        {
+            nudged = ipcontrol::set_power(&device.address, token, true).is_ok();
+        }
+    }
+    (outcome, state)
 }
