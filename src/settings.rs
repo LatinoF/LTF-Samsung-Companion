@@ -41,7 +41,8 @@ pub struct ProcessException {
     /// Full path chosen with the picker, shown for reference only: matching
     /// uses `binary`.
     pub path: String,
-    /// Suppresses idle protection unconditionally while the process runs.
+    /// Kept for files of earlier versions: an exception always needs its
+    /// app to run, and the conditions below must all hold as well.
     pub while_running: bool,
     pub while_foreground: bool,
     pub while_fullscreen: bool,
@@ -76,6 +77,8 @@ pub struct ProtectionSettings {
     /// power request (for example a browser playing video).
     pub ignore_video_wake_lock: bool,
     pub exceptions: Vec<ProcessException>,
+    /// `idle::Screen::id` of the screens to protect; empty means all.
+    pub screens: Vec<String>,
 }
 
 impl Default for ProtectionSettings {
@@ -87,6 +90,7 @@ impl Default for ProtectionSettings {
             ignore_manual_screensaver: true,
             ignore_video_wake_lock: true,
             exceptions: Vec::new(),
+            screens: Vec::new(),
         }
     }
 }

@@ -96,15 +96,13 @@ impl Page {
 /// One condition of an application exception.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Condition {
-    Running,
     Foreground,
     Fullscreen,
     Video,
 }
 
 impl Condition {
-    pub(crate) const ALL: [Condition; 4] = [
-        Condition::Running,
+    pub(crate) const ALL: [Condition; 3] = [
         Condition::Foreground,
         Condition::Fullscreen,
         Condition::Video,
@@ -112,7 +110,6 @@ impl Condition {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Condition::Running => "Running",
             Condition::Foreground => "In front",
             Condition::Fullscreen => "Fullscreen",
             Condition::Video => "Playing video",
@@ -121,16 +118,14 @@ impl Condition {
 
     pub(crate) fn description(self) -> &'static str {
         match self {
-            Condition::Running => "Whenever the app is open, whatever it is doing.",
-            Condition::Foreground => "While the app is the active window.",
-            Condition::Fullscreen => "While the app runs and something is fullscreen.",
-            Condition::Video => "While the app runs and video keeps the display on.",
+            Condition::Foreground => "The app is the active window.",
+            Condition::Fullscreen => "A window of the app covers its whole screen.",
+            Condition::Video => "The app keeps the display on, as players do.",
         }
     }
 
     pub(crate) fn get(self, exception: &settings::ProcessException) -> bool {
         match self {
-            Condition::Running => exception.while_running,
             Condition::Foreground => exception.while_foreground,
             Condition::Fullscreen => exception.while_fullscreen,
             Condition::Video => exception.while_display_lock,
@@ -139,7 +134,6 @@ impl Condition {
 
     pub(crate) fn set(self, exception: &mut settings::ProcessException, value: bool) {
         match self {
-            Condition::Running => exception.while_running = value,
             Condition::Foreground => exception.while_foreground = value,
             Condition::Fullscreen => exception.while_fullscreen = value,
             Condition::Video => exception.while_display_lock = value,
@@ -200,6 +194,8 @@ pub enum Message {
     IgnoreFullscreenChanged(bool),
     IgnoreManualScreensaverChanged(bool),
     IgnoreVideoWakeLockChanged(bool),
+    /// Protect a screen, by `idle::Screen::id`, or not.
+    ProtectScreen(String, bool),
     /// Opens the exception dialog, to add one or to change the one at an index.
     OpenExceptionDialog(Option<usize>),
     ExceptionDialogClosed(ContentDialogResult),
@@ -309,7 +305,10 @@ pub struct SamsungCompanion {
     /// screen protection itself turned off.
     user_idle: bool,
     tick_pending: bool,
-    idle_status: String,
+    /// Latest decision of idle protection, screen by screen.
+    protection_state: idle::Decision,
+    /// What the latest check saw, for Diagnostics.
+    idle_details: String,
 
     _session_listener: Option<session::SessionListener>,
     pending_system_events: Arc<Mutex<Vec<session::SystemEvent>>>,
@@ -343,6 +342,46 @@ fn apply_font(id: &str) -> Result<(), String> {
     crate::accent::set_font(font.source()?.as_deref())?;
     layout::set_text_scale(font.width);
     Ok(())
+}
+
+/// One line per kind of thing the idle check looks at.
+fn idle_details(snapshot: &idle::Snapshot) -> String {
+    let fullscreen: Vec<String> = snapshot
+        .windows
+        .iter()
+        .filter(|window| window.fullscreen)
+        .map(|window| format!("{} on {}", window.process, window.screen))
+        .collect();
+    let requests = match &snapshot.requests {
+        Ok(requests) if requests.is_empty() => "none".to_string(),
+        Ok(requests) => requests
+            .iter()
+            .map(|request| {
+                format!(
+                    "{}{}",
+                    request.process,
+                    if request.video { " (video)" } else { "" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        Err(error) => error.clone(),
+    };
+    format!(
+        "No input for {}s · In front: {} · Fullscreen: {} · Keeping the display on: {} · Screensaver: {}",
+        snapshot.idle.as_secs(),
+        snapshot
+            .foreground
+            .as_ref()
+            .map_or("none".to_string(), |window| format!("{} on {}", window.process, window.screen)),
+        if fullscreen.is_empty() {
+            "none".to_string()
+        } else {
+            fullscreen.join(", ")
+        },
+        requests,
+        yes_no(snapshot.screensaver),
+    )
 }
 
 /// Readable name of an executable: its file name without the extension.
@@ -422,28 +461,21 @@ impl SamsungCompanion {
     /// from a fresh system snapshot taken once per tick.
     fn run_idle_check(&mut self, context: &ComponentContext<Self>) {
         let snapshot = idle::snapshot();
-        self.idle_status = format!(
-            "Idle {}s — fullscreen {}, screensaver {}, display wake lock {}",
-            snapshot.idle.as_secs(),
-            yes_no(snapshot.fullscreen),
-            yes_no(snapshot.manual_screensaver),
-            match &snapshot.display_wake_lock {
-                Ok(value) => yes_no(*value),
-                Err(error) => error.as_str(),
-            }
-        );
-
+        self.idle_details = idle_details(&snapshot);
         // Input removed the overlay by itself; the state follows it.
         if self.overlay.as_ref().is_some_and(overlay::Overlay::take_dismissed) {
             if std::mem::take(&mut self.previewing) {
                 self.push_log("Protection preview ended by user input".into());
             }
             if std::mem::take(&mut self.protecting) {
-                self.push_log("Protection dismissed by user activity".into());
+                self.push_log("Protection ended by user activity".into());
             }
         }
+        let decision = idle::decide(&self.settings.protection, &snapshot);
+        let covered = decision.covered();
+        self.protection_state = decision;
 
-        let idle_now = idle::is_idle(&self.settings.protection, &snapshot);
+        let idle_now = !covered.is_empty();
         if idle_now && !self.user_idle {
             self.user_idle = true;
             self.fire_automation(Direction::TurnOff, "idle", "the PC became idle", context);
@@ -455,12 +487,14 @@ impl SamsungCompanion {
         if !self.previewing
             && let Some(overlay) = &self.overlay
         {
-            let should_protect = self.settings.protection.enabled && idle_now;
-            if should_protect && !self.protecting {
-                overlay.show();
-                self.protecting = true;
-                self.push_log("Protection engaged: PC idle".into());
-            } else if !should_protect && self.protecting {
+            if self.settings.protection.enabled && idle_now {
+                // Also follows screens that start or stop playing meanwhile.
+                overlay.cover(covered);
+                if !self.protecting {
+                    self.protecting = true;
+                    self.push_log("Protection engaged: PC idle".into());
+                }
+            } else if self.protecting {
                 overlay.hide();
                 self.protecting = false;
                 self.push_log("Protection disengaged".into());
@@ -659,6 +693,7 @@ impl Component for SamsungCompanion {
             });
         }
         let idle_minutes_input = settings.protection.idle_minutes.to_string();
+        let protection_state = idle::decide(&settings.protection, &idle::snapshot());
         Self {
             page: Page::Dashboard,
             pane_open: false,
@@ -690,7 +725,8 @@ impl Component for SamsungCompanion {
             previewing: false,
             user_idle: false,
             tick_pending: true,
-            idle_status: String::new(),
+            protection_state,
+            idle_details: String::new(),
             _session_listener: session_listener,
             pending_system_events,
             hide_at_start: minimized,
@@ -905,9 +941,7 @@ impl Component for SamsungCompanion {
                 if exception.friendly_name.is_empty() {
                     exception.friendly_name = friendly_name(&exception.binary);
                 }
-                if !Condition::ALL.iter().any(|condition| condition.get(&exception)) {
-                    exception.while_running = true;
-                }
+                exception.while_running = true;
                 let exceptions = &mut self.settings.protection.exceptions;
                 match index.filter(|index| *index < exceptions.len()) {
                     Some(index) => exceptions[index] = exception,
@@ -943,6 +977,33 @@ impl Component for SamsungCompanion {
                     self.exception_form.path = file.display().to_string();
                 }
             }
+            Message::ProtectScreen(id, value) => {
+                let chosen = &mut self.settings.protection.screens;
+                // Empty means all: list them before taking one out.
+                if chosen.is_empty() {
+                    chosen.extend(
+                        self.protection_state
+                            .screens
+                            .iter()
+                            .map(|state| state.screen.id.clone()),
+                    );
+                }
+                chosen.retain(|known| *known != id);
+                if value {
+                    chosen.push(id);
+                }
+                if self
+                    .protection_state
+                    .screens
+                    .iter()
+                    .all(|state| chosen.contains(&state.screen.id))
+                {
+                    chosen.clear();
+                }
+                self.save_settings();
+                self.protection_state =
+                    idle::decide(&self.settings.protection, &idle::snapshot());
+            }
             Message::ExceptionBinaryChanged(value) => {
                 if value != self.exception_form.binary {
                     // A typed name no longer belongs to the chosen file.
@@ -965,10 +1026,6 @@ impl Component for SamsungCompanion {
             Message::ExceptionCondition(index, condition, value) => {
                 if let Some(exception) = self.settings.protection.exceptions.get_mut(index) {
                     condition.set(exception, value);
-                    // Without any condition it would never apply.
-                    if !Condition::ALL.iter().any(|condition| condition.get(exception)) {
-                        exception.while_running = true;
-                    }
                     self.save_settings();
                 }
             }
@@ -1345,7 +1402,11 @@ impl Component for SamsungCompanion {
                 self.previewing = start;
                 if let Some(overlay) = &self.overlay {
                     if start {
-                        overlay.show();
+                        let mut areas = self.protection_state.chosen();
+                        if areas.is_empty() {
+                            areas = idle::screens().into_iter().map(|screen| screen.area).collect();
+                        }
+                        overlay.cover(areas);
                         self.push_log("Protection preview started".into());
                     } else if !self.protecting {
                         overlay.hide();

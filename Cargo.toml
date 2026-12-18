@@ -1,6 +1,6 @@
 [package]
 name = "ltf-samsung-companion"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 
 [[bin]]
@@ -13,7 +13,9 @@ windows-core = { version = "=0.100.0", default-features = false, features = ["st
 windows-collections = "=0.100.0"
 windows-reference = "=0.100.0"
 windows-sys = { version = "0.59", features = [
+    "Win32_Devices_Display",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",

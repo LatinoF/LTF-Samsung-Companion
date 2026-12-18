@@ -1,4 +1,4 @@
-//! Per-monitor, exact-black, borderless overlay windows: the OLED-protection
+//! Exact-black, borderless overlay windows, one per screen to cover: the OLED-protection
 //! fallback used until native panel-off is verified against real hardware.
 //! Runs its own message loop on a dedicated thread, independent from
 //! windows-reactor's own window management, and is only ever shown after
@@ -9,13 +9,12 @@
 //! overlay covers every monitor, the app's own window included, so it must
 //! never depend on a button the user cannot reach.
 
-use std::sync::Arc;
-use std::sync::Once;
+use std::sync::{Arc, Mutex, Once};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, EnumDisplayMonitors, HDC, HMONITOR};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::CreateSolidBrush;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -49,16 +48,20 @@ pub struct Overlay {
     join: Option<JoinHandle<()>>,
     /// Set when user input removed the overlay, until the app reads it.
     dismissed: Arc<AtomicBool>,
+    /// Screens to cover, as left, top, right, bottom.
+    areas: Arc<Mutex<Vec<[i32; 4]>>>,
 }
 
 impl Overlay {
     pub fn start() -> Result<Self, String> {
         let (ready_tx, ready_rx) = mpsc::channel();
         let dismissed = Arc::new(AtomicBool::new(false));
+        let areas = Arc::new(Mutex::new(Vec::new()));
         let flag = Arc::clone(&dismissed);
+        let wanted = Arc::clone(&areas);
         let join = std::thread::Builder::new()
             .name("overlay".into())
-            .spawn(move || run(ready_tx, flag))
+            .spawn(move || run(ready_tx, flag, wanted))
             .map_err(|error| error.to_string())?;
         let thread_id = ready_rx
             .recv()
@@ -67,11 +70,19 @@ impl Overlay {
             thread_id,
             join: Some(join),
             dismissed,
+            areas,
         })
     }
 
-    pub fn show(&self) {
-        self.dismissed.store(false, Ordering::Relaxed);
+    /// Cover exactly these screens; others are uncovered. Nothing hides it.
+    pub fn cover(&self, areas: Vec<[i32; 4]>) {
+        if areas.is_empty() {
+            self.hide();
+            return;
+        }
+        if let Ok(mut wanted) = self.areas.lock() {
+            *wanted = areas;
+        }
         unsafe {
             PostThreadMessageW(self.thread_id, WM_OVERLAY_SHOW, 0, 0);
         }
@@ -111,13 +122,13 @@ fn last_input() -> Option<u32> {
 
 /// What the overlay thread tracks while the windows are shown.
 struct Shown {
-    windows: Vec<HWND>,
+    windows: Vec<(HWND, [i32; 4])>,
     timer: usize,
     since: u32,
     baseline: Option<u32>,
 }
 
-fn run(ready: mpsc::Sender<u32>, dismissed: Arc<AtomicBool>) {
+fn run(ready: mpsc::Sender<u32>, dismissed: Arc<AtomicBool>, wanted: Arc<Mutex<Vec<[i32; 4]>>>) {
     let thread_id = unsafe { GetCurrentThreadId() };
     // A thread's message queue is created lazily on its first User32 call;
     // force it to exist before publishing `thread_id` to other threads.
@@ -144,7 +155,10 @@ fn run(ready: mpsc::Sender<u32>, dismissed: Arc<AtomicBool>) {
             break;
         }
         match msg.message {
-            WM_OVERLAY_SHOW if msg.hwnd.is_null() => show_windows(&mut shown),
+            WM_OVERLAY_SHOW if msg.hwnd.is_null() => {
+                let areas = wanted.lock().map(|areas| areas.clone()).unwrap_or_default();
+                show_windows(&mut shown, &areas);
+            }
             WM_OVERLAY_HIDE if msg.hwnd.is_null() => hide_windows(&mut shown),
             WM_OVERLAY_QUIT if msg.hwnd.is_null() => break,
             WM_OVERLAY_INPUT => dismiss(&mut shown),
@@ -212,11 +226,33 @@ fn register_class() {
     });
 }
 
-fn show_windows(shown: &mut Option<Shown>) {
-    if shown.is_some() {
-        return; // already shown
+/// Cover these areas, keeping windows already in place, so a change of
+/// screens does not restart the input check.
+fn show_windows(shown: &mut Option<Shown>, areas: &[[i32; 4]]) {
+    if let Some(state) = shown.as_mut() {
+        state.windows.retain(|(hwnd, area)| {
+            let keep = areas.contains(area);
+            if !keep {
+                unsafe { DestroyWindow(*hwnd) };
+            }
+            keep
+        });
+        for area in areas {
+            if !state.windows.iter().any(|(_, known)| known == area)
+                && let Some(hwnd) = create_window(*area)
+            {
+                state.windows.push((hwnd, *area));
+            }
+        }
+        if state.windows.is_empty() {
+            hide_windows(shown);
+        }
+        return;
     }
-    let windows: Vec<HWND> = monitor_rects().into_iter().filter_map(create_window).collect();
+    let windows: Vec<(HWND, [i32; 4])> = areas
+        .iter()
+        .filter_map(|area| create_window(*area).map(|hwnd| (hwnd, *area)))
+        .collect();
     if windows.is_empty() {
         return;
     }
@@ -237,13 +273,14 @@ fn hide_windows(shown: &mut Option<Shown>) {
         if state.timer != 0 {
             KillTimer(std::ptr::null_mut(), state.timer);
         }
-        for hwnd in state.windows {
+        for (hwnd, _) in state.windows {
             DestroyWindow(hwnd);
         }
     }
 }
 
-fn create_window(rect: RECT) -> Option<HWND> {
+fn create_window(area: [i32; 4]) -> Option<HWND> {
+    let [left, top, right, bottom] = area;
     let class_name: Vec<u16> = CLASS_NAME.encode_utf16().collect();
     unsafe {
         let hwnd = CreateWindowExW(
@@ -251,10 +288,10 @@ fn create_window(rect: RECT) -> Option<HWND> {
             class_name.as_ptr(),
             class_name.as_ptr(),
             WS_POPUP | WS_VISIBLE,
-            rect.left,
-            rect.top,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
+            left,
+            top,
+            right - left,
+            bottom - top,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             GetModuleHandleW(std::ptr::null()),
@@ -266,31 +303,5 @@ fn create_window(rect: RECT) -> Option<HWND> {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
         Some(hwnd)
-    }
-}
-
-fn monitor_rects() -> Vec<RECT> {
-    let mut rects: Vec<RECT> = Vec::new();
-    unsafe {
-        EnumDisplayMonitors(
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            Some(collect_monitor_rect),
-            std::ptr::addr_of_mut!(rects) as LPARAM,
-        );
-    }
-    rects
-}
-
-unsafe extern "system" fn collect_monitor_rect(
-    _monitor: HMONITOR,
-    _dc: HDC,
-    rect: *mut RECT,
-    data: LPARAM,
-) -> i32 {
-    unsafe {
-        let rects = &mut *(data as *mut Vec<RECT>);
-        rects.push(*rect);
-        1 // continue enumeration
     }
 }
