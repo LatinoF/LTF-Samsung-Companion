@@ -434,6 +434,34 @@ pub fn windowed_apps() -> Vec<(String, String)> {
     apps
 }
 
+/// Full path of a running process with this file name.
+pub fn find_process_path(name: &str) -> Option<String> {
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                if wide(&entry.szExeFile).eq_ignore_ascii_case(name)
+                    && let Some(path) = process_path(entry.th32ProcessID)
+                {
+                    found = Some(path);
+                    break;
+                }
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+        found
+    }
+}
+
 /// Executable file names of every running process, in lower case.
 pub fn running_process_names() -> Vec<String> {
     let mut names = Vec::new();
@@ -742,7 +770,7 @@ pub fn decide(settings: &ProtectionSettings, snapshot: &Snapshot) -> Decision {
         pauses.extend(exception_pauses(exception, snapshot));
     }
 
-    let timeout = Duration::from_secs(u64::from(settings.idle_minutes) * 60);
+    let timeout = Duration::from_secs(u64::from(settings.idle_seconds()));
     let idle = snapshot.idle >= timeout;
     let screens = snapshot
         .screens

@@ -112,7 +112,15 @@ impl Condition {
         match self {
             Condition::Foreground => "In front",
             Condition::Fullscreen => "Fullscreen",
-            Condition::Video => "Playing video",
+            Condition::Video => "Video",
+        }
+    }
+
+    pub(crate) fn icon(self) -> Icon {
+        match self {
+            Condition::Foreground => Icon::Window,
+            Condition::Fullscreen => Icon::Fullscreen,
+            Condition::Video => Icon::Film,
         }
     }
 
@@ -189,8 +197,9 @@ pub enum Message {
     CustomKeyChanged(String, String),
 
     ProtectionEnabledChanged(bool),
-    IdleMinutesChanged(String),
-    StepIdleMinutes(i64),
+    IdleSecondsChanged(String),
+    StepIdleSeconds(i64),
+    AppIconsLoaded(Vec<(String, Option<Arc<[u8]>>)>),
     IgnoreFullscreenChanged(bool),
     IgnoreManualScreensaverChanged(bool),
     IgnoreVideoWakeLockChanged(bool),
@@ -284,7 +293,9 @@ pub struct SamsungCompanion {
     device_status: BTreeMap<String, String>,
     custom_key_inputs: BTreeMap<String, String>,
 
-    idle_minutes_input: String,
+    idle_seconds_input: String,
+    /// Icons of the exceptions' apps, by `icon_key`; nothing when not found.
+    app_icons: BTreeMap<String, Option<Arc<[u8]>>>,
     /// Open while set; holds the index of the exception being changed.
     exception_dialog: Option<Option<usize>>,
     /// The exception being written in the dialog.
@@ -342,6 +353,56 @@ fn apply_font(id: &str) -> Result<(), String> {
     crate::accent::set_font(font.source()?.as_deref())?;
     layout::set_text_scale(font.width);
     Ok(())
+}
+
+/// Where an exception's icon is kept: its file, or its name when the file
+/// is not known.
+pub(crate) fn icon_key(exception: &settings::ProcessException) -> String {
+    if exception.path.is_empty() {
+        exception.binary.trim().to_lowercase()
+    } else {
+        exception.path.to_lowercase()
+    }
+}
+
+/// Icons of exceptions that are not loaded yet, as key and file or name.
+fn icon_requests(
+    settings: &AppSettings,
+    known: &BTreeMap<String, Option<Arc<[u8]>>>,
+) -> Vec<(String, String)> {
+    let mut wanted: Vec<(String, String)> = Vec::new();
+    for exception in &settings.protection.exceptions {
+        let key = icon_key(exception);
+        if !known.contains_key(&key) && !wanted.iter().any(|(known, _)| *known == key) {
+            let source = if exception.path.is_empty() {
+                exception.binary.trim().to_string()
+            } else {
+                exception.path.clone()
+            };
+            wanted.push((key, source));
+        }
+    }
+    wanted
+}
+
+/// Read icons from their files; a bare name is looked up among running apps.
+fn load_icons(wanted: Vec<(String, String)>) -> Vec<(String, Option<Arc<[u8]>>)> {
+    wanted
+        .into_iter()
+        .map(|(key, source)| {
+            let path = if source.contains(['\\', '/']) {
+                Some(source)
+            } else if source.contains(['*', '?']) {
+                None
+            } else {
+                idle::find_process_path(&source)
+            };
+            let icon = path
+                .and_then(|path| crate::app_icon::png(&path, 48))
+                .map(Arc::from);
+            (key, icon)
+        })
+        .collect()
 }
 
 /// One line per kind of thing the idle check looks at.
@@ -669,6 +730,8 @@ impl Component for SamsungCompanion {
             Message::Tick
         });
         context.spawn_background(|_| Message::AppStarted);
+        let wanted = icon_requests(&settings, &BTreeMap::new());
+        context.spawn_background(move |_| Message::AppIconsLoaded(load_icons(wanted)));
         context.spawn_background(|_| {
             std::thread::sleep(Duration::from_secs(3));
             Message::AppearanceTick(crate::accent::high_contrast_color())
@@ -692,7 +755,7 @@ impl Component for SamsungCompanion {
                 Message::UpdateChecked(false, update::check())
             });
         }
-        let idle_minutes_input = settings.protection.idle_minutes.to_string();
+        let idle_seconds_input = settings.protection.idle_seconds().to_string();
         let protection_state = idle::decide(&settings.protection, &idle::snapshot());
         Self {
             page: Page::Dashboard,
@@ -715,7 +778,8 @@ impl Component for SamsungCompanion {
             device_busy: BTreeSet::new(),
             device_status: BTreeMap::new(),
             custom_key_inputs: BTreeMap::new(),
-            idle_minutes_input,
+            idle_seconds_input,
+            app_icons: BTreeMap::new(),
             exception_dialog: None,
             exception_form: settings::ProcessException::default(),
             running_apps: Vec::new(),
@@ -886,27 +950,31 @@ impl Component for SamsungCompanion {
                 self.settings.protection.enabled = value;
                 self.save_settings();
             }
-            Message::IdleMinutesChanged(value) => {
-                if let Ok(minutes) = value.trim().parse::<u32>()
-                    && (1..=480).contains(&minutes)
-                    && self.settings.protection.idle_minutes != minutes
+            Message::IdleSecondsChanged(value) => {
+                if let Ok(seconds) = value.trim().parse::<u32>()
+                    && settings::IDLE_SECONDS.contains(&seconds)
+                    && self.settings.protection.idle_seconds != Some(seconds)
                 {
-                    self.settings.protection.idle_minutes = minutes;
+                    self.settings.protection.idle_seconds = Some(seconds);
                     self.save_settings();
                 }
-                self.idle_minutes_input = value;
+                self.idle_seconds_input = value;
             }
-            Message::StepIdleMinutes(step) => {
+            Message::StepIdleSeconds(step) => {
                 let current = self
-                    .idle_minutes_input
+                    .idle_seconds_input
                     .trim()
                     .parse::<i64>()
-                    .unwrap_or(i64::from(self.settings.protection.idle_minutes));
-                let minutes = current.saturating_add(step).clamp(1, 480);
-                self.idle_minutes_input = minutes.to_string();
-                self.settings.protection.idle_minutes = minutes as u32;
+                    .unwrap_or(i64::from(self.settings.protection.idle_seconds()));
+                let seconds = current.saturating_add(step).clamp(
+                    i64::from(*settings::IDLE_SECONDS.start()),
+                    i64::from(*settings::IDLE_SECONDS.end()),
+                ) as u32;
+                self.idle_seconds_input = seconds.to_string();
+                self.settings.protection.idle_seconds = Some(seconds);
                 self.save_settings();
             }
+            Message::AppIconsLoaded(icons) => self.app_icons.extend(icons),
             Message::IgnoreFullscreenChanged(value) => {
                 self.settings.protection.ignore_fullscreen = value;
                 self.save_settings();
@@ -948,6 +1016,10 @@ impl Component for SamsungCompanion {
                     None => exceptions.push(exception),
                 }
                 self.save_settings();
+                let wanted = icon_requests(&self.settings, &self.app_icons);
+                if !wanted.is_empty() {
+                    context.spawn_background(move |_| Message::AppIconsLoaded(load_icons(wanted)));
+                }
             }
             Message::RunningAppsLoaded(apps) => self.running_apps = apps,
             Message::RunningAppChosen(index) => {

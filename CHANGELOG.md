@@ -1,3 +1,6 @@
+## v1.2.4 - 2026-12-18
+- **Type:** patch
+- **Description:** Protection page cleanup: removed the descriptions under settings and headings, idle time is now set in seconds (5 s to 8 h, steps of 5 s; earlier minute values carry over), exception cards show the app's own icon, their condition buttons carry icons and share the card's width evenly, the "Browse" button in the exception dialog is icon-only, and "Add exception" is a plain full-width button. Added Window and Fullscreen icons to all nine icon sets for the conditions.
 ## v1.2.3 - 2026-12-18
 - **Type:** patch
 - **Description:** Protection now decides screen by screen: choose which screens to protect (listed by their monitor name), and fullscreen apps, video, and exceptions keep only the screen they are on lit while the others turn black. Fixed the video check, which always failed: power requests are now read through ntdll as LGTV Companion does, and only real video requests count. Fixed fullscreen detection counting hidden system windows. Exception conditions now must all hold (none checked: whenever the app runs). Reorganized the Protection page: a status card that says in words what is happening and why, then "Protection" and "Keep a screen on while" groups on the left and exceptions on the right; the idle check's raw readings moved to Diagnostics.

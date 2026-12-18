@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod accent;
+mod app_icon;
 mod backup;
 mod color;
 mod credentials;

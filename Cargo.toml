@@ -1,6 +1,6 @@
 [package]
 name = "ltf-samsung-companion"
-version = "1.2.3"
+version = "1.2.4"
 edition = "2024"
 
 [[bin]]
@@ -44,6 +44,7 @@ uuid = { version = "1", features = ["v4"] }
 ring = "0.17"
 rfd = { version = "0.15", default-features = false }
 open = "5"
+png = "0.17"
 winreg = "0.55"
 
 [build-dependencies]

@@ -71,8 +71,8 @@ impl SamsungCompanion {
                         "Protection",
                         if self.settings.protection.enabled {
                             format!(
-                                "Enabled. Idle timeout: {} minutes. Currently {}.",
-                                self.settings.protection.idle_minutes,
+                                "Enabled. Idle time: {}. Currently {}.",
+                                duration_text(self.settings.protection.idle_seconds()),
                                 if self.protecting {
                                     "engaged"
                                 } else {
@@ -353,7 +353,7 @@ impl SamsungCompanion {
         let mut lines = vec![format!(
             "{} turns black after {} without input; {}:{:02} left now.",
             names(&chosen),
-            minutes(self.settings.protection.idle_minutes),
+            duration_text(self.settings.protection.idle_seconds()),
             remaining / 60,
             remaining % 60
         )];
@@ -374,13 +374,9 @@ impl SamsungCompanion {
                     sized_icon(Icon::Shield, 28.0),
                     stack_spaced(
                         2.0,
-                        std::iter::once(
-                            strong(title)
-                                .font_size(16.0)
-                                .into(),
-                        )
-                        .chain(lines.into_iter().map(dim))
-                        .collect(),
+                        std::iter::once(strong(title).font_size(16.0).into())
+                            .chain(lines.into_iter().map(dim))
+                            .collect(),
                     ),
                 ],
             ),
@@ -392,7 +388,7 @@ impl SamsungCompanion {
         ));
 
         let controls = stack(vec![
-            group_title("Protection", "Chosen screens turn exact black when the PC is idle."),
+            group_title("Protection"),
             setting(
                 "Protect when the PC is idle",
                 "",
@@ -403,25 +399,22 @@ impl SamsungCompanion {
                 ),
             ),
             setting(
-                "Idle time",
-                "Minutes without mouse or keyboard input.",
+                "Idle time, in seconds",
+                "",
                 stepper(
                     ctx,
-                    "idle time in minutes",
-                    &self.idle_minutes_input,
-                    ctx.callback(Message::IdleMinutesChanged),
-                    Message::StepIdleMinutes(-1),
-                    Message::StepIdleMinutes(1),
+                    "idle time in seconds",
+                    &self.idle_seconds_input,
+                    ctx.callback(Message::IdleSecondsChanged),
+                    Message::StepIdleSeconds(-5),
+                    Message::StepIdleSeconds(5),
                 ),
             ),
             self.screens_card(ctx),
-            group_title(
-                "Keep a screen on while",
-                "Only the screen where it happens stays on; the others still turn black.",
-            ),
+            group_title("Keep a screen on while"),
             setting(
                 "An app is fullscreen",
-                "Games, and video in fullscreen.",
+                "",
                 switch(
                     "Keep a screen on while an app is fullscreen",
                     self.settings.protection.ignore_fullscreen,
@@ -430,7 +423,7 @@ impl SamsungCompanion {
             ),
             setting(
                 "A video is playing",
-                "Players and browsers that keep the display on.",
+                "",
                 switch(
                     "Keep a screen on while a video is playing",
                     self.settings.protection.ignore_video_wake_lock,
@@ -439,7 +432,7 @@ impl SamsungCompanion {
             ),
             setting(
                 "A screensaver is running",
-                "Keeps every screen on.",
+                "",
                 switch(
                     "Keep the screens on while a screensaver is running",
                     self.settings.protection.ignore_manual_screensaver,
@@ -448,18 +441,21 @@ impl SamsungCompanion {
             ),
         ]);
 
-        let mut exceptions = vec![group_title(
-            "Exceptions",
-            "Apps that keep their screen on, when all their conditions are met.",
-        )];
+        let mut exceptions = vec![group_title("Exceptions")];
         for (index, exception) in self.settings.protection.exceptions.iter().enumerate() {
             exceptions.push(self.exception_card(ctx, index, exception));
         }
-        exceptions.push(add_card(
-            ctx,
-            "Add exception",
-            Message::OpenExceptionDialog(None),
-        ));
+        exceptions.push(
+            Button::new()
+                .automation_name("Add exception")
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .min_height(BAR_HEIGHT + 34.0)
+                .on_click(ctx.message(Message::OpenExceptionDialog(None)))
+                .content(horizontal(
+                    10.0,
+                    vec![sized_icon(Icon::Add, 18.0), middle("Add exception").into()],
+                )),
+        );
         let exceptions = stack(exceptions);
 
         let body = if self.content_width() >= 700.0 {
@@ -485,20 +481,14 @@ impl SamsungCompanion {
     /// The screens, each with whether to protect it and what it does now.
     fn screens_card(&self, ctx: &Ctx) -> View {
         let state = &self.protection_state;
-        let mut rows: Vec<View> = vec![stack_spaced(
-            2.0,
-            vec![
-                TextBlock::new().text("Screens").into(),
-                dim("The ones to turn black."),
-            ],
-        )];
+        let mut rows: Vec<View> = vec![TextBlock::new().text("Screens").into()];
         for screen in &state.screens {
             let id = screen.screen.id.clone();
             let detail = format!(
                 "{} × {}{}",
                 screen.screen.width(),
                 screen.screen.height(),
-                if screen.screen.primary { " · main" } else { "" }
+                if screen.screen.primary { ", main screen" } else { "" }
             );
             let now = if !screen.chosen {
                 "Not protected".to_string()
@@ -516,13 +506,8 @@ impl SamsungCompanion {
                     .on_is_checked_changed(
                         ctx.callback(move |value| Message::ProtectScreen(id.clone(), value)),
                     )
-                    .content(stack_spaced(
-                        0.0,
-                        vec![
-                            TextBlock::new().text(screen.screen.name.clone()).into(),
-                            middle_dim(detail).font_size(12.0).into(),
-                        ],
-                    )),
+                    .content(screen.screen.name.clone())
+                    .tooltip(detail),
                 middle_dim(now.clone()).max_width(220.0).tooltip(now),
             ));
         }
@@ -552,26 +537,26 @@ impl SamsungCompanion {
                 .tooltip(label)
         };
         let name = &exception.friendly_name;
-        let detail = if exception.path.is_empty() {
+        let file = if exception.path.is_empty() {
             exception.binary.clone()
         } else {
             exception.path.clone()
+        };
+        let picture = match self.app_icons.get(&crate::ui::icon_key(exception)) {
+            Some(Some(bytes)) => Image::new()
+                .source_data(EncodedImage::new(bytes.clone()))
+                .width(28.0)
+                .height(28.0)
+                .vertical_alignment(VerticalAlignment::Center)
+                .into(),
+            _ => sized_icon(Icon::File, 28.0),
         };
         let header = Grid::new()
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .column_spacing(12.0)
             .children((
-                cell(0, sized_icon(Icon::File, 24.0)),
-                cell(
-                    1,
-                    stack_spaced(
-                        0.0,
-                        vec![
-                            strong(name.clone()).max_lines(1).into(),
-                            middle_dim(detail.clone()).font_size(12.0).tooltip(detail),
-                        ],
-                    ),
-                ),
+                cell(0, picture),
+                cell(1, strong(name.clone()).max_lines(1).tooltip(file)),
                 cell(
                     2,
                     horizontal(
@@ -598,36 +583,43 @@ impl SamsungCompanion {
                     ),
                 ),
             ));
-        let chips = Condition::ALL
-            .iter()
-            .map(|condition| {
-                let condition = *condition;
-                let on = condition.get(exception);
-                Button::new()
-                    .style(accent_if(on))
-                    .automation_name(format!(
-                        "Only when {}{}",
-                        condition.label(),
-                        if on { ", on" } else { "" }
-                    ))
-                    .is_enabled(exception.enabled)
-                    .on_click(ctx.message(Message::ExceptionCondition(index, condition, !on)))
-                    .content(middle(condition.label()).font_size(13.0))
-                    .tooltip(condition.description())
-            })
-            .collect::<Vec<View>>();
-        let when = if Condition::ALL.iter().any(|condition| condition.get(exception)) {
-            "Keeps its screen on only when it is"
-        } else {
-            "Keeps the screens on whenever it runs. Narrow it to:"
-        };
-        card(stack(vec![
-            header,
-            stack_spaced(
-                6.0,
-                vec![middle_dim(when).into(), horizontal(6.0, chips)],
-            ),
-        ]))
+        let chips = Condition::ALL.iter().enumerate().map(|(column, condition)| {
+            let condition = *condition;
+            let on = condition.get(exception);
+            KeyedView::new(
+                column as u64,
+                Border::new().grid_column(column as i32).content(
+                    Button::new()
+                        .style(accent_if(on))
+                        .automation_name(format!(
+                            "Only when {}{}",
+                            condition.label(),
+                            if on { ", on" } else { "" }
+                        ))
+                        .is_enabled(exception.enabled)
+                        .min_width(0.0)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .on_click(ctx.message(Message::ExceptionCondition(index, condition, !on)))
+                        .content(
+                            Border::new()
+                                .horizontal_alignment(HorizontalAlignment::Center)
+                                .content(horizontal(
+                                    6.0,
+                                    vec![
+                                        small_icon(condition.icon()),
+                                        middle(condition.label()).into(),
+                                    ],
+                                )),
+                        )
+                        .tooltip(condition.description()),
+                ),
+            )
+        });
+        let chips = Grid::new()
+            .columns(vec![GridLength::STAR; Condition::ALL.len()])
+            .column_spacing(6.0)
+            .keyed_children(chips.collect::<Vec<_>>());
+        card(stack(vec![header, chips]))
     }
 
     fn exception_dialog(&self, ctx: &Ctx) -> View {
@@ -657,12 +649,14 @@ impl SamsungCompanion {
                     )
                     .selected_index(selected)
                     .on_selection_changed(ctx.callback(Message::RunningAppChosen)),
-                Border::new().grid_column(1).content(button(
-                    ctx,
-                    Icon::Folder,
-                    "Browse…",
-                    Message::BrowseExceptionExe,
-                )),
+                Border::new().grid_column(1).content(
+                    Button::new()
+                        .automation_name("Browse for an app")
+                        .min_width(0.0)
+                        .on_click(ctx.message(Message::BrowseExceptionExe))
+                        .content(padded_xy(10.0, 8.0, small_icon(Icon::Folder)))
+                        .tooltip("Browse for an app"),
+                ),
             ));
         let conditions = Condition::ALL
             .iter()
@@ -674,16 +668,17 @@ impl SamsungCompanion {
                     .on_is_checked_changed(
                         ctx.callback(move |value| Message::ExceptionConditionChanged(condition, value)),
                     )
-                    .content(stack_spaced(
-                        0.0,
+                    .content(horizontal(
+                        8.0,
                         vec![
-                            TextBlock::new().text(condition.label()).into(),
-                            middle_dim(condition.description()).font_size(12.0).into(),
+                            small_icon(condition.icon()),
+                            middle(condition.label()).into(),
                         ],
                     ))
+                    .tooltip(condition.description())
             })
             .collect::<Vec<View>>();
-        let mut content = vec![
+        let content = vec![
             named("Application", picker),
             named(
                 "Executable",
@@ -694,23 +689,20 @@ impl SamsungCompanion {
                     ctx.callback(Message::ExceptionBinaryChanged),
                 ),
             ),
-        ];
-        if !form.path.is_empty() {
-            content.push(middle_dim(form.path.clone()).tooltip(form.path.clone()));
-        }
-        content.push(named(
-            "Name",
-            text_field(
-                "Exception name",
-                "Shown in the list",
-                &form.friendly_name,
-                ctx.callback(Message::ExceptionNameChanged),
+            named(
+                "Name",
+                text_field(
+                    "Exception name",
+                    "Shown in the list",
+                    &form.friendly_name,
+                    ctx.callback(Message::ExceptionNameChanged),
+                ),
             ),
-        ));
-        content.push(named(
-            "Only when the app is (none checked: whenever it runs)",
-            stack_spaced(4.0, conditions),
-        ));
+            named(
+                "Only when the app is (none: whenever it runs)",
+                horizontal(16.0, conditions),
+            ),
+        ];
         let editing = matches!(self.exception_dialog, Some(Some(_)));
         dialog(Dialog {
             open: self.exception_dialog.is_some(),
@@ -1309,26 +1301,22 @@ impl SamsungCompanion {
     }
 }
 
-/// Heading of a group of cards, with one line about it.
-fn group_title(title: &str, description: &str) -> View {
-    stack_spaced(
-        2.0,
-        vec![
-            TextBlock::new()
-                .text(title)
-                .font_size(16.0)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .into(),
-            dim(description),
-        ],
-    )
+/// Heading of a group of cards.
+fn group_title(title: &str) -> View {
+    TextBlock::new()
+        .text(title)
+        .font_size(16.0)
+        .font_weight(FontWeight::SEMI_BOLD)
+        .into()
 }
 
-fn minutes(count: u32) -> String {
-    if count == 1 {
-        "1 minute".into()
-    } else {
-        format!("{count} minutes")
+/// A length of time in words, such as "90 seconds" or "15 minutes".
+fn duration_text(seconds: u32) -> String {
+    match seconds {
+        60 => "1 minute".into(),
+        _ if seconds.is_multiple_of(60) => format!("{} minutes", seconds / 60),
+        1 => "1 second".into(),
+        _ => format!("{seconds} seconds"),
     }
 }
 

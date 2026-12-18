@@ -455,37 +455,6 @@ pub fn stepper(
         )
 }
 
-/// Card-sized button that adds an item to the list above it.
-pub fn add_card(ctx: &Ctx, label: &str, msg: Message) -> View {
-    Button::new()
-        .style(ButtonStyle::Subtle)
-        .automation_name(label)
-        .min_width(0.0)
-        .horizontal_alignment(HorizontalAlignment::Stretch)
-        .horizontal_content_alignment(HorizontalAlignment::Stretch)
-        .on_click(ctx.message(msg))
-        .content(
-            Border::new()
-                // Covers the padding of the button, so the frame fills it.
-                .margin(Thickness::new(-11.0, -5.0, -11.0, -6.0))
-                .min_height(88.0)
-                .border_brush(ThemeBrush::CardStroke)
-                .border_thickness(1.0)
-                .corner_radius(8.0)
-                .content(
-                    StackPanel::new()
-                        .spacing(6.0)
-                        .horizontal_alignment(HorizontalAlignment::Center)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .children((
-                            Border::new()
-                                .horizontal_alignment(HorizontalAlignment::Center)
-                                .content(sized_icon(Icon::Add, 24.0)),
-                            middle_dim(label).horizontal_alignment(HorizontalAlignment::Center),
-                        )),
-                ),
-        )
-}
 /// Input with its name above it.
 pub fn named(name: &str, control: impl Into<View>) -> View {
     stack_spaced(4.0, vec![middle_dim(name).into(), control.into()])

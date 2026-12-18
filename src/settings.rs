@@ -68,7 +68,9 @@ impl Default for ProcessException {
 #[serde(default)]
 pub struct ProtectionSettings {
     pub enabled: bool,
+    /// From earlier versions, used until `idle_seconds` is set.
     pub idle_minutes: u32,
+    pub idle_seconds: Option<u32>,
     /// Suppress idle protection while any app is fullscreen/presenting.
     pub ignore_fullscreen: bool,
     /// Suppress idle protection while a `*.scr` screensaver process is running.
@@ -81,11 +83,24 @@ pub struct ProtectionSettings {
     pub screens: Vec<String>,
 }
 
+/// Shortest and longest idle time, in seconds.
+pub const IDLE_SECONDS: std::ops::RangeInclusive<u32> = 5..=28_800;
+
+impl ProtectionSettings {
+    /// Seconds without input before the screens turn black.
+    pub fn idle_seconds(&self) -> u32 {
+        self.idle_seconds
+            .unwrap_or(self.idle_minutes.saturating_mul(60))
+            .clamp(*IDLE_SECONDS.start(), *IDLE_SECONDS.end())
+    }
+}
+
 impl Default for ProtectionSettings {
     fn default() -> Self {
         Self {
             enabled: false,
             idle_minutes: 15,
+            idle_seconds: None,
             ignore_fullscreen: true,
             ignore_manual_screensaver: true,
             ignore_video_wake_lock: true,
