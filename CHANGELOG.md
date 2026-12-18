@@ -1,3 +1,8 @@
+## v1.1.0 - 2026-12-18
+- **Type:** minor
+- **Description:** Restructured Settings into tabs (General, Customization, Data), matching LTF MediaBox's layout; added real theme (light/system/dark) and accent-color customization, previously stored but never applied or exposed in the UI. Added an update system: checks LTF-Samsung-Companion's GitHub releases, verifies the download against its published SHA-256 checksum, and installs it in place, with an opt-in automatic-install toggle. Published the project to a public GitHub repository (LatinoF/LTF-Samsung-Companion).
+- **Notes:** Automatic installation restarts the app, which may show the administrator-rights prompt again since this app always runs elevated; manual installation from Settings is unaffected by that, since the user already expects a prompt there.
+
 ## v1.0.0 - 2026-12-18
 - **Type:** major (initial release)
 - **Description:** First build of the Rust rewrite of LTF Samsung Companion, replacing the discarded .NET/WPF build. Full WinUI shell (Dashboard, Devices, Protection, Automation, Diagnostics, Settings) matching LTF MediaBox's visual style; Samsung TV REST/WebSocket client with pairing-token storage; Wake-on-LAN; idle detection (fullscreen, manual screensaver, display-required power requests, per-application exceptions); an exact-black per-monitor overlay as an OLED-protection fallback; a Windows session/power listener driving opt-in automation rules (Wake-on-LAN to turn on, `KEY_POWER` to turn off); a system tray icon with close/minimize-to-tray; and "start with Windows" via a scheduled task.
