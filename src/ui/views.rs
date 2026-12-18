@@ -1,0 +1,1057 @@
+//! Page layouts. State changes live in the parent module.
+
+use super::icons::{self, Icon};
+use super::picker::{ColorPicker, PickerInput};
+use super::widgets::*;
+use super::*;
+
+/// Name, symbol, and text width of the tabs in Settings.
+const SETTINGS_TABS: [(&str, Icon, f64); 3] = [
+    ("General", Icon::Tune, 48.0),
+    ("Customization", Icon::Palette, 89.0),
+    ("Data", Icon::Database, 29.0),
+];
+/// Height of the accent and tray icon buttons.
+const SWATCH: f64 = 40.0;
+
+impl SamsungCompanion {
+    pub(super) fn content_width(&self) -> f64 {
+        layout::content_width(self.window_width, self.pane_open)
+    }
+
+    pub(super) fn page_view(&self, ctx: &Ctx) -> View {
+        match self.page {
+            Page::Dashboard => self.dashboard_page(),
+            Page::Devices => self.devices_page(ctx),
+            Page::Protection => self.protection_page(ctx),
+            Page::Automation => self.automation_page(ctx),
+            Page::Diagnostics => self.diagnostics_page(ctx),
+            Page::Settings => self.settings_page(ctx),
+        }
+    }
+
+    // --------------------------------------------------------- Dashboard
+
+    fn dashboard_page(&self) -> View {
+        let device_count = self.settings.devices.len();
+        let paired_count = self
+            .settings
+            .devices
+            .iter()
+            .filter(|device| self.credentials.tokens.contains_key(&device.id))
+            .count();
+        let summary = |icon: Icon, title: &str, text: String| {
+            card(stack(vec![
+                horizontal(
+                    10.0,
+                    vec![
+                        sized_icon(icon, 20.0),
+                        strong(title)
+                            .font_size(16.0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .into(),
+                    ],
+                ),
+                dim(text),
+            ]))
+        };
+        let mut items = vec![
+            page_header("Dashboard", &self.status),
+            columns(
+                self.content_width(),
+                3,
+                vec![
+                    summary(
+                        Icon::Tv,
+                        "Managed TVs",
+                        format!("{device_count} configured, {paired_count} paired."),
+                    ),
+                    summary(
+                        Icon::Shield,
+                        "Protection",
+                        if self.settings.protection.enabled {
+                            format!(
+                                "Enabled. Idle timeout: {} minutes. Currently {}.",
+                                self.settings.protection.idle_minutes,
+                                if self.protecting {
+                                    "engaged"
+                                } else {
+                                    "not engaged"
+                                }
+                            )
+                        } else {
+                            "Disabled. The TV is not protected from an idle PC.".into()
+                        },
+                    ),
+                    summary(
+                        Icon::Tune,
+                        "Automation",
+                        format!(
+                            "{} turn-on rule(s) and {} turn-off rule(s) enabled.",
+                            self.settings.automation.turn_on.len(),
+                            self.settings.automation.turn_off.len()
+                        ),
+                    ),
+                ],
+            ),
+        ];
+        if !self.settings_writable {
+            items.push(card(stack(vec![
+                strong("Settings are not writable").into(),
+                dim("Changes made in this session will not be saved to disk."),
+            ])));
+        }
+        stack(items)
+    }
+
+    // ----------------------------------------------------------- Devices
+
+    fn devices_page(&self, ctx: &Ctx) -> View {
+        let mut items = vec![page_header("Devices", &self.status)];
+        items.push(card(split_row(
+            strong("TVs").into(),
+            button(ctx, Icon::Add, "Add TV", Message::OpenDeviceForm(None)),
+        )));
+        if self.settings.devices.is_empty() {
+            items.push(card(dim("No TVs added yet.")));
+        }
+        for device in &self.settings.devices {
+            items.push(self.device_card(ctx, device));
+        }
+        if self.device_form_open {
+            items.push(self.device_form_card(ctx));
+        }
+        stack(items)
+    }
+
+    fn device_card(&self, ctx: &Ctx, device: &settings::Device) -> View {
+        let paired = self.credentials.tokens.contains_key(&device.id);
+        let busy = self.device_busy.contains(&device.id);
+        let header = split_row(
+            horizontal(
+                12.0,
+                vec![
+                    sized_icon(Icon::Tv, 24.0),
+                    stack_spaced(
+                        2.0,
+                        vec![
+                            strong(device.name.clone()).into(),
+                            dim(format!(
+                                "{}{}",
+                                device.address,
+                                if device.mac.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("  •  {}", device.mac)
+                                }
+                            )),
+                        ],
+                    ),
+                ],
+            ),
+            horizontal(
+                8.0,
+                vec![
+                    middle_dim(if paired { "Paired" } else { "Not paired" }).into(),
+                    button(
+                        ctx,
+                        Icon::Tune,
+                        "Edit",
+                        Message::OpenDeviceForm(Some(device.id.clone())),
+                    ),
+                    button(
+                        ctx,
+                        Icon::Delete,
+                        "Remove",
+                        Message::RemoveDevice(device.id.clone()),
+                    ),
+                ],
+            ),
+        );
+        let test = |icon: Icon, label: &str, action: DeviceAction| {
+            command(
+                ctx,
+                icon,
+                label,
+                None,
+                !busy,
+                Message::TestDevice(device.id.clone(), action),
+            )
+        };
+        let buttons = horizontal(
+            8.0,
+            vec![
+                test(Icon::Info, "Fetch info", DeviceAction::FetchInfo),
+                test(Icon::Light, "Wake (WoL)", DeviceAction::WakeOnLan),
+                test(
+                    Icon::Test,
+                    "Send KEY_POWER",
+                    DeviceAction::SendKey("KEY_POWER".into()),
+                ),
+                test(
+                    Icon::Test,
+                    "Send KEY_PANNEL_POWER",
+                    DeviceAction::SendKey("KEY_PANNEL_POWER".into()),
+                ),
+            ],
+        );
+        let custom_key = self
+            .custom_key_inputs
+            .get(&device.id)
+            .cloned()
+            .unwrap_or_default();
+        let custom_row = {
+            let id = device.id.clone();
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    text_field(
+                        "Custom key, for example KEY_GAME or KEY_AMBIENT",
+                        "Custom KEY_* to try",
+                        &custom_key,
+                        ctx.callback(move |value| Message::CustomKeyChanged(id.clone(), value)),
+                    ),
+                    cell(
+                        1,
+                        command(
+                            ctx,
+                            Icon::Play,
+                            "Send",
+                            None,
+                            !busy && !custom_key.trim().is_empty(),
+                            Message::TestDevice(
+                                device.id.clone(),
+                                DeviceAction::SendKey(custom_key.trim().to_string()),
+                            ),
+                        ),
+                    ),
+                ))
+        };
+        let mut rows = vec![header, buttons, custom_row];
+        if let Some(status) = self.device_status.get(&device.id) {
+            rows.push(dim(status.clone()));
+        }
+        card(stack(rows))
+    }
+
+    fn device_form_card(&self, ctx: &Ctx) -> View {
+        let title = if self.editing_device.is_some() {
+            "Edit TV"
+        } else {
+            "Add TV"
+        };
+        let mut items: Vec<View> = vec![strong(title).into()];
+        items.push(columns(
+            self.content_width() - 42.0,
+            3,
+            vec![
+                named(
+                    "Name",
+                    text_field(
+                        "TV name",
+                        "Living room TV",
+                        &self.device_name_input,
+                        ctx.callback(Message::DeviceNameChanged),
+                    ),
+                ),
+                named(
+                    "IP address",
+                    text_field(
+                        "TV IP address",
+                        "192.168.1.100",
+                        &self.device_address_input,
+                        ctx.callback(Message::DeviceAddressChanged),
+                    ),
+                ),
+                named(
+                    "MAC address (optional, for Wake-on-LAN)",
+                    text_field(
+                        "TV MAC address",
+                        "AA-BB-CC-DD-EE-FF",
+                        &self.device_mac_input,
+                        ctx.callback(Message::DeviceMacChanged),
+                    ),
+                ),
+            ],
+        ));
+        if !self.device_validation_message.is_empty() {
+            items.push(
+                TextBlock::new()
+                    .text(self.device_validation_message.clone())
+                    .foreground(Brush::Theme(ThemeBrush::SystemCritical))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+        }
+        items.push(horizontal(
+            8.0,
+            vec![
+                command(
+                    ctx,
+                    Icon::Save,
+                    "Save TV",
+                    Some(ButtonStyle::Accent),
+                    true,
+                    Message::SaveDevice,
+                ),
+                button(ctx, Icon::Cancel, "Cancel", Message::CloseDeviceForm),
+            ],
+        ));
+        card(stack(items))
+    }
+
+    // -------------------------------------------------------- Protection
+
+    fn protection_page(&self, ctx: &Ctx) -> View {
+        let mut items = vec![page_header("Protection", &self.status)];
+        items.push(card(split_row(
+            stack_spaced(
+                2.0,
+                vec![
+                    strong(if self.protecting {
+                        "Protection is currently engaged"
+                    } else if self.previewing {
+                        "Previewing protection"
+                    } else {
+                        "Protection is not currently engaged"
+                    })
+                    .into(),
+                    dim(self.idle_status.clone()),
+                ],
+            ),
+            if self.previewing {
+                button(ctx, Icon::Pause, "Stop preview", Message::PreviewProtection(false))
+            } else {
+                button(
+                    ctx,
+                    Icon::Play,
+                    "Preview protection now",
+                    Message::PreviewProtection(true),
+                )
+            },
+        )));
+        let toggles = vec![
+            setting(
+                "Protect the TV when the PC is idle",
+                "Uses native panel-off when verified, otherwise an exact-black fullscreen overlay.",
+                switch(
+                    "Protect the TV when the PC is idle",
+                    self.settings.protection.enabled,
+                    ctx.callback(Message::ProtectionEnabledChanged),
+                ),
+            ),
+            setting(
+                "Idle timeout, in minutes",
+                "Independent from the Windows screensaver.",
+                TextBox::new()
+                    .automation_name("Idle timeout in minutes")
+                    .width(CONTROL_WIDTH)
+                    .placeholder_text("15")
+                    .text(self.settings.protection.idle_minutes.to_string())
+                    .on_text_changed(ctx.callback(Message::IdleMinutesChanged)),
+            ),
+            setting(
+                "Ignore full-screen applications",
+                "While any app is fullscreen or presenting.",
+                switch(
+                    "Ignore full-screen applications",
+                    self.settings.protection.ignore_fullscreen,
+                    ctx.callback(Message::IgnoreFullscreenChanged),
+                ),
+            ),
+            setting(
+                "Ignore a manually started screensaver",
+                "While a Windows .scr screensaver is running.",
+                switch(
+                    "Ignore a manually started screensaver",
+                    self.settings.protection.ignore_manual_screensaver,
+                    ctx.callback(Message::IgnoreManualScreensaverChanged),
+                ),
+            ),
+            setting(
+                "Ignore video playback",
+                "While an app holds a display-required power request.",
+                switch(
+                    "Ignore video playback",
+                    self.settings.protection.ignore_video_wake_lock,
+                    ctx.callback(Message::IgnoreVideoWakeLockChanged),
+                ),
+            ),
+        ];
+        items.push(columns(self.content_width(), 2, toggles));
+
+        let mut exceptions: Vec<View> = vec![section("Application exceptions")];
+        if self.settings.protection.exceptions.is_empty() {
+            exceptions.push(dim("No application exceptions."));
+        }
+        for (index, exception) in self.settings.protection.exceptions.iter().enumerate() {
+            let mut conditions = Vec::new();
+            if exception.while_foreground {
+                conditions.push("foreground");
+            }
+            if exception.while_fullscreen {
+                conditions.push("fullscreen");
+            }
+            if exception.while_display_lock {
+                conditions.push("requesting display lock");
+            }
+            let condition_text = if conditions.is_empty() {
+                "always while running".to_string()
+            } else {
+                conditions.join(", ")
+            };
+            exceptions.push(split_row(
+                stack_spaced(
+                    2.0,
+                    vec![
+                        strong(exception.friendly_name.clone()).into(),
+                        dim(format!("{} — {condition_text}", exception.binary)),
+                    ],
+                ),
+                button(ctx, Icon::Delete, "Remove", Message::RemoveException(index)),
+            ));
+        }
+        exceptions.push(columns(
+            self.content_width() - 42.0,
+            2,
+            vec![
+                named(
+                    "Executable",
+                    text_field(
+                        "Executable name",
+                        "vlc.exe",
+                        &self.exception_binary_input,
+                        ctx.callback(Message::ExceptionBinaryChanged),
+                    ),
+                ),
+                named(
+                    "Friendly name",
+                    text_field(
+                        "Friendly name",
+                        "Optional",
+                        &self.exception_name_input,
+                        ctx.callback(Message::ExceptionNameChanged),
+                    ),
+                ),
+            ],
+        ));
+        let check = |label: &str, value: bool, changed: Callback<bool>| -> View {
+            CheckBox::new()
+                .automation_name(label)
+                .is_checked(value)
+                .on_is_checked_changed(changed)
+                .content(label)
+        };
+        exceptions.push(horizontal(
+            16.0,
+            vec![
+                check(
+                    "While running",
+                    self.exception_while_running,
+                    ctx.callback(Message::ExceptionWhileRunningChanged),
+                ),
+                check(
+                    "Foreground only",
+                    self.exception_while_foreground,
+                    ctx.callback(Message::ExceptionWhileForegroundChanged),
+                ),
+                check(
+                    "Fullscreen only",
+                    self.exception_while_fullscreen,
+                    ctx.callback(Message::ExceptionWhileFullscreenChanged),
+                ),
+                check(
+                    "Display-lock only",
+                    self.exception_while_display_lock,
+                    ctx.callback(Message::ExceptionWhileDisplayLockChanged),
+                ),
+            ],
+        ));
+        exceptions.push(button(ctx, Icon::Add, "Add exception", Message::AddException));
+        items.push(card(stack(exceptions)));
+        stack(items)
+    }
+
+    // -------------------------------------------------------- Automation
+
+    fn automation_page(&self, ctx: &Ctx) -> View {
+        let event_toggle = |key: &'static str, label: &str, enabled: bool, off: bool| {
+            setting(
+                label,
+                "",
+                switch(
+                    label,
+                    enabled,
+                    ctx.callback(move |value| {
+                        if off {
+                            Message::ToggleTurnOff(key, value)
+                        } else {
+                            Message::ToggleTurnOn(key, value)
+                        }
+                    }),
+                ),
+            )
+        };
+        let turn_on = settings::TURN_ON_EVENTS.iter().map(|(key, label)| {
+            event_toggle(key, label, self.settings.automation.turn_on.contains(*key), false)
+        });
+        let turn_off = settings::TURN_OFF_EVENTS.iter().map(|(key, label)| {
+            event_toggle(key, label, self.settings.automation.turn_off.contains(*key), true)
+        });
+        let half = (self.content_width() - 16.0) / 2.0;
+        let one_column = half < 290.0;
+        let on = stack(std::iter::once(section("Turn ON")).chain(turn_on).collect());
+        let off = stack(std::iter::once(section("Turn OFF")).chain(turn_off).collect());
+        stack(vec![
+            page_header("Automation", &self.status),
+            dim(
+                "Turn ON sends a Wake-on-LAN packet to every TV with a MAC address \
+                 set. Turn OFF sends KEY_POWER to every TV; on most models this \
+                 toggles power, so verify it actually turns the TV off rather than \
+                 on before relying on it.",
+            ),
+            if one_column {
+                stack(vec![on, off])
+            } else {
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::STAR])
+                    .column_spacing(16.0)
+                    .children((
+                        Border::new().grid_column(0).content(on),
+                        Border::new().grid_column(1).content(off),
+                    ))
+            },
+        ])
+    }
+
+    // ------------------------------------------------------- Diagnostics
+
+    fn diagnostics_page(&self, ctx: &Ctx) -> View {
+        let mut items = vec![page_header("Diagnostics", &self.status)];
+        items.push(split_row(
+            dim("Session log only; nothing here is written to disk."),
+            button(ctx, Icon::ClearDone, "Clear", Message::ClearLog),
+        ));
+        if self.log.is_empty() {
+            items.push(card(dim("No events yet.")));
+        } else {
+            let lines: Vec<View> = self
+                .log
+                .iter()
+                .rev()
+                .map(|line| label(line.clone()))
+                .collect();
+            items.push(card(stack_spaced(6.0, lines)));
+        }
+        stack(items)
+    }
+
+    // ---------------------------------------------------------- Settings
+
+    fn settings_page(&self, ctx: &Ctx) -> View {
+        let tabs = SETTINGS_TABS.map(|(id, icon, text)| Tab {
+            id,
+            label: id.into(),
+            name: format!("{id} settings"),
+            icon,
+            text,
+        });
+        let tabs = tab_bar(
+            ctx,
+            &tabs,
+            self.settings_tab,
+            self.content_width(),
+            Message::SettingsTabSelected,
+            self.is_dark,
+            true,
+        );
+        let body = match self.settings_tab {
+            "Customization" => self.customization_settings(ctx),
+            "Data" => self.data_settings(ctx),
+            _ => self.general_settings(ctx),
+        };
+        let footer = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(14.0)
+            .children((
+                Border::new()
+                    .grid_column(0)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .content(dim(self.status.clone())),
+                // Everything is saved by itself.
+                Border::new().grid_column(1).content(View::empty()),
+            ));
+        stack(vec![
+            page_header("Settings", ""),
+            tabs,
+            KeyedTab::wrap(self.settings_tab, body),
+            footer,
+        ])
+    }
+
+    fn general_settings(&self, ctx: &Ctx) -> View {
+        columns(
+            self.content_width(),
+            2,
+            vec![
+                setting(
+                    "Start with Windows",
+                    "Open the app when you sign in.",
+                    switch(
+                        "Start with Windows",
+                        self.settings.start_with_windows,
+                        ctx.callback(Message::SetStartWithWindows),
+                    ),
+                ),
+                setting(
+                    "Start minimized",
+                    "In the tray if Minimize to tray is on.",
+                    switch(
+                        "Start minimized",
+                        self.settings.start_minimized,
+                        ctx.callback(Message::SetStartMinimized),
+                    ),
+                ),
+                setting(
+                    "Close to tray",
+                    "Keep running when the window is closed.",
+                    switch(
+                        "Close to tray",
+                        self.settings.close_to_tray,
+                        ctx.callback(Message::SetCloseToTray),
+                    ),
+                ),
+                setting(
+                    "Minimize to tray",
+                    "Hide the window when it is minimized.",
+                    switch(
+                        "Minimize to tray",
+                        self.settings.minimize_to_tray,
+                        ctx.callback(Message::SetMinimizeToTray),
+                    ),
+                ),
+                setting(
+                    "Check for updates",
+                    "Look for a new version when the app starts.",
+                    switch(
+                        "Check for updates",
+                        self.settings.check_updates,
+                        ctx.callback(Message::SetCheckUpdates),
+                    ),
+                ),
+                setting(
+                    "Install updates automatically",
+                    "Without asking, when a new version is found.",
+                    switch(
+                        "Install updates automatically",
+                        self.settings.auto_update,
+                        ctx.callback(Message::SetAutoUpdate),
+                    ),
+                ),
+                self.update_setting(ctx),
+            ],
+        )
+    }
+
+    fn update_setting(&self, ctx: &Ctx) -> View {
+        let note = if self.update_note.is_empty() {
+            format!("Version {}", env!("CARGO_PKG_VERSION"))
+        } else {
+            format!(
+                "Version {} · {}",
+                env!("CARGO_PKG_VERSION"),
+                self.update_note
+            )
+        };
+        let action = match &self.update {
+            Some(release) => command(
+                ctx,
+                Icon::Download,
+                &format!("Install {}", release.version),
+                Some(ButtonStyle::Accent),
+                !self.update_busy,
+                Message::InstallUpdate,
+            ),
+            None => command(
+                ctx,
+                Icon::Refresh,
+                "Check now",
+                None,
+                !self.update_busy,
+                Message::CheckUpdates,
+            ),
+        };
+        setting("Updates", &note, action)
+    }
+
+    fn customization_settings(&self, ctx: &Ctx) -> View {
+        let modes = [
+            ("light", "Light", Icon::Light, 30.0),
+            ("system", "System", Icon::System, 46.0),
+            ("dark", "Dark", Icon::Dark, 29.0),
+        ]
+        .map(|(id, label, icon, text)| Tab {
+            id,
+            label: label.into(),
+            name: format!("{label} mode"),
+            icon,
+            text,
+        });
+        // As wide as its names need in the chosen font.
+        let bar = 104.0 + layout::text_width(105.0) + 32.0;
+        let appearance = Border::new().width(bar).content(tab_bar(
+            ctx,
+            &modes,
+            &self.settings.theme,
+            bar,
+            Message::SetTheme,
+            self.is_dark,
+            false,
+        ));
+        let fonts = &crate::fonts::FONTS;
+        let selected = fonts
+            .iter()
+            .position(|font| font.id == self.settings.font)
+            .unwrap_or_default();
+        // Filled by the framework, so every name is shown in its own font. The
+        // box hides its own text, see windows-reactor; the app's font is the
+        // chosen one.
+        let font = Grid::new().width(CONTROL_WIDTH).children((
+            ComboBox::new()
+                .automation_id(format!("fonts-{selected}"))
+                .automation_name("Font")
+                .width(CONTROL_WIDTH)
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    index
+                        .and_then(|index| fonts.get(index))
+                        .map_or(Message::Nothing, |font| Message::SetFont(font.id))
+                })),
+            Border::new()
+                .automation_id("overlay")
+                .margin(Thickness::new(12.0, 0.0, 36.0, 0.0))
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .vertical_alignment(VerticalAlignment::Center)
+                .content(middle(fonts.get(selected).map_or("", |font| font.name))),
+        ));
+        let library = self.settings.icon_pack.as_str();
+        let both = icons::has_both_types(library);
+        stack(vec![
+            columns(
+                self.content_width(),
+                2,
+                vec![
+                    setting("Appearance", "", appearance),
+                    setting("Font", "", font),
+                    setting(
+                        "Icon library",
+                        "",
+                        choice(
+                            ctx,
+                            "Icon library",
+                            &icons::LIBRARIES,
+                            library,
+                            true,
+                            Message::SetIconLibrary,
+                        ),
+                    ),
+                    setting(
+                        "Icon type",
+                        "",
+                        choice(
+                            ctx,
+                            "Icon type",
+                            &icons::TYPES,
+                            if both {
+                                &self.settings.icon_type
+                            } else {
+                                "outline"
+                            },
+                            both,
+                            Message::SetIconType,
+                        ),
+                    ),
+                ],
+            ),
+            self.accent_colors(ctx),
+            self.tray_icons(ctx),
+        ])
+    }
+
+    /// Card with a name and one button per choice, spread over the width.
+    fn swatches(
+        &self,
+        ctx: &Ctx,
+        title: &str,
+        // Name, whether it is chosen, what it does, and its look.
+        choices: Vec<(String, bool, Message, View)>,
+    ) -> View {
+        const NARROWEST: f64 = 44.0;
+        // The same for all cards, so their buttons are in line.
+        let most = settings::ACCENT_PRESETS.len() + 1;
+        let name_width = layout::text_width(62.0);
+        let width = self.content_width() - 42.0 - name_width - 24.0;
+        let per_row = if width >= NARROWEST * most as f64 {
+            most
+        } else {
+            most.div_ceil(2)
+        };
+        let rows = choices.len().div_ceil(per_row);
+        let swatches = choices
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, active, message, fill))| {
+                // The ring lies on top, so the picture keeps its size.
+                let ring = Border::new()
+                    .automation_id("overlay")
+                    .corner_radius(6.0)
+                    .border_brush(ThemeBrush::PrimaryText)
+                    .border_thickness(if active { 2.0 } else { 0.0 })
+                    .content(View::empty());
+                let button = Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name(if active {
+                        format!("{name}, selected")
+                    } else {
+                        name.clone()
+                    })
+                    .min_width(0.0)
+                    .height(SWATCH)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                    .on_click(ctx.message(message))
+                    .content(
+                        Border::new()
+                            // Covers the padding and border of the button.
+                            .margin(Thickness::new(-12.0, -6.0, -12.0, -7.0))
+                            .height(SWATCH)
+                            .content(Grid::new().children((fill, ring))),
+                    )
+                    .tooltip(name);
+                KeyedView::new(
+                    index as u64,
+                    Border::new()
+                        .grid_column((index % per_row) as i32)
+                        .grid_row((index / per_row) as i32)
+                        .content(button),
+                )
+            })
+            .collect::<Vec<_>>();
+        let swatches = Grid::new()
+            .columns(vec![GridLength::STAR; per_row])
+            .rows(vec![GridLength::Auto; rows])
+            .column_spacing(8.0)
+            .row_spacing(8.0)
+            .keyed_children(swatches);
+        card(
+            Grid::new()
+                .columns([GridLength::Pixel(name_width), GridLength::STAR])
+                .column_spacing(24.0)
+                .children((
+                    cell(0, middle(title)),
+                    Border::new().grid_column(1).content(swatches),
+                )),
+        )
+    }
+
+    /// All accent colors and the custom one.
+    fn accent_colors(&self, ctx: &Ctx) -> View {
+        let current = configured_accent(&self.settings);
+        let mut custom = true;
+        let mut choices = Vec::new();
+        for (name, value) in settings::ACCENT_PRESETS {
+            let (r, g, b) = AppSettings::parse_accent(value).unwrap_or_default();
+            let color = Color::rgb(r, g, b);
+            let active = color == current;
+            custom &= !active;
+            choices.push((
+                name.to_owned(),
+                active,
+                Message::SetAccent(color),
+                Border::new()
+                    .corner_radius(6.0)
+                    .background(color)
+                    .content(View::empty()),
+            ));
+        }
+        choices.push((
+            "Custom color".into(),
+            custom,
+            Message::OpenColorPicker,
+            Border::new().corner_radius(6.0).content(
+                Image::new()
+                    .source_data(EncodedImage::from_static(include_bytes!(
+                        "../../assets/images/rainbow.png"
+                    )))
+                    .height(SWATCH)
+                    .stretch(Stretch::Fill),
+            ),
+        ));
+        self.swatches(ctx, "Accent", choices)
+    }
+
+    fn tray_icons(&self, ctx: &Ctx) -> View {
+        let current = crate::tray_icons::find(&self.settings.tray_icon).id;
+        let choices = crate::tray_icons::TRAY_ICONS
+            .iter()
+            .map(|icon| {
+                let picture = Image::new()
+                    .source_data(EncodedImage::from_static(if self.is_dark {
+                        icon.light
+                    } else {
+                        icon.dark
+                    }))
+                    .width(20.0)
+                    .height(20.0)
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .vertical_alignment(VerticalAlignment::Center);
+                (
+                    format!("{} tray icon", icon.name),
+                    icon.id == current,
+                    Message::SetTrayIcon(icon.id),
+                    Border::new()
+                        .corner_radius(6.0)
+                        .background(ThemeBrush::CardBackground)
+                        .content(picture),
+                )
+            })
+            .collect();
+        self.swatches(ctx, "Tray icon", choices)
+    }
+
+    fn data_settings(&self, ctx: &Ctx) -> View {
+        stack(vec![
+            setting(
+                "App data folder",
+                "Preferences, the TVs, encrypted pairing tokens, and the window placement.",
+                button(ctx, Icon::Folder, "Open folder", Message::OpenDataFolder),
+            ),
+            setting(
+                "Export user data",
+                "Settings, TVs, and pairing tokens, in a file locked with a password.",
+                button(ctx, Icon::Save, "Export", Message::ExportData),
+            ),
+            setting(
+                "Import user data",
+                "Replaces the current data with an exported file. The app restarts.",
+                button(ctx, Icon::File, "Import", Message::ImportData),
+            ),
+            setting(
+                "Reset settings",
+                "Restores every preference to its default. TVs and pairing tokens are kept.",
+                button(ctx, Icon::Refresh, "Reset", Message::ResetPreferences),
+            ),
+        ])
+    }
+
+    // ----------------------------------------------------------- Dialogs
+
+    fn export_dialog(&self, ctx: &Ctx) -> View {
+        let password = &self.data_password;
+        let confirm = &self.data_password_confirm;
+        let different = !confirm.is_empty() && password != confirm;
+        dialog(Dialog {
+            open: self.export_dialog,
+            title: "Export user data",
+            width: 420.0,
+            content: stack_spaced(
+                12.0,
+                vec![
+                    label(
+                        "The file includes your TV pairing tokens, encrypted with this password. Without it, the file cannot be opened.",
+                    ),
+                    named(
+                        "Password",
+                        PasswordBox::new()
+                            .automation_name("Export password")
+                            .password(password)
+                            .on_password_changed(ctx.callback(Message::DataPassword)),
+                    ),
+                    named(
+                        "Confirm password",
+                        PasswordBox::new()
+                            .automation_name("Confirm export password")
+                            .password(confirm)
+                            .on_password_changed(ctx.callback(Message::DataPasswordConfirm)),
+                    ),
+                    if different {
+                        middle_dim("The passwords do not match").into()
+                    } else {
+                        View::empty()
+                    },
+                ],
+            ),
+            primary: Some((
+                Icon::Save,
+                "Export",
+                !password.is_empty() && password == confirm,
+            )),
+            close: "Cancel",
+            closed: ctx.callback(Message::ExportDialogClosed),
+        })
+    }
+
+    fn import_dialog(&self, ctx: &Ctx) -> View {
+        let name = self
+            .import_file
+            .as_ref()
+            .and_then(|file| file.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        dialog(Dialog {
+            open: self.import_file.is_some(),
+            title: "Import user data?",
+            width: 420.0,
+            content: stack_spaced(
+                12.0,
+                vec![
+                    label(format!(
+                        "Settings, TVs, and pairing tokens are replaced with those in “{name}”. The app restarts."
+                    )),
+                    named(
+                        "Password",
+                        PasswordBox::new()
+                            .automation_name("Import password")
+                            .password(&self.data_password)
+                            .on_password_changed(ctx.callback(Message::DataPassword)),
+                    ),
+                ],
+            ),
+            primary: Some((Icon::File, "Import", !self.data_password.is_empty())),
+            close: "Cancel",
+            closed: ctx.callback(Message::ImportDialogClosed),
+        })
+    }
+
+    pub(super) fn dialogs(&self, ctx: &Ctx) -> Vec<View> {
+        vec![
+            dialog(Dialog {
+                open: self.confirm_reset_preferences,
+                title: "Reset settings?",
+                width: 400.0,
+                content: label(
+                    "All preferences will be restored to their defaults. This cannot be undone.",
+                ),
+                primary: Some((Icon::Refresh, "Reset", true)),
+                close: "Cancel",
+                closed: ctx.callback(Message::ResetDialogClosed),
+            }),
+            self.export_dialog(ctx),
+            self.import_dialog(ctx),
+            View::component::<ColorPicker>(PickerInput {
+                color: self.color_pick,
+                closed: ctx.callback(Message::ColorPicked),
+            }),
+        ]
+    }
+}
+
+/// Remounts the settings body when the tab changes, so a field never shows
+/// the value of another tab's field.
+struct KeyedTab;
+impl KeyedTab {
+    fn wrap(tab: &'static str, body: View) -> View {
+        StackPanel::new().keyed_children([KeyedView::new(tab, body)])
+    }
+}

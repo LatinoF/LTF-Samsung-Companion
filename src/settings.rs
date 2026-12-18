@@ -124,10 +124,17 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     pub theme: String,
     pub accent_color: String,
+    /// Icon in the notification area, see `tray_icons`.
+    pub tray_icon: String,
+    /// Icon library.
+    pub icon_pack: String,
+    /// "filled" or "outline".
+    pub icon_type: String,
+    pub font: String,
     /// Looks for a new version on startup; never installs without asking
     /// unless `auto_update` is also on.
     pub check_updates: bool,
-    /// Installs a found update without asking, once the download finishes.
+    /// Installs a found update at start without asking.
     pub auto_update: bool,
 }
 
@@ -143,6 +150,10 @@ impl Default for AppSettings {
             close_to_tray: false,
             theme: "dark".into(),
             accent_color: "#9AAEFF".into(),
+            tray_icon: crate::tray_icons::TRAY_ICONS[0].id.into(),
+            icon_pack: "tabler".into(),
+            icon_type: "filled".into(),
+            font: crate::fonts::DEFAULT.into(),
             check_updates: true,
             auto_update: false,
         }

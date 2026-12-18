@@ -1,0 +1,9 @@
+Icons for the notification area, cut to their visible part. Each is the TV or
+monitor symbol of one of the bundled icon libraries, under that library's
+license (see the other files in this folder):
+
+- Windows Fluent, MIT, Microsoft
+- Tabler Icons, MIT, Paweł Kuna
+- Lucide, ISC, Lucide Contributors
+- Font Awesome Free 7, CC BY 4.0, https://fontawesome.com
+- Material Icons, Apache 2.0, Google

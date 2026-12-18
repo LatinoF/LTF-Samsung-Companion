@@ -20,7 +20,8 @@
 - **Idle protection**: after a configurable idle timeout, shows an exact-black fullscreen overlay so no static image burns into the panel. Suppressible while any app is fullscreen, a screensaver is running, or a process holds a display-required power request; per-application exceptions on top of that.
 - **Devices**: add one or more Samsung TVs by IP, pair with the local WebSocket remote-control API, send Wake-on-LAN and remote keys, and try candidate keys (game mode, picture mode, and similar) that are not part of Samsung's documented API and need to be verified per model.
 - **Automation**: Windows session and power events (lock/unlock, sleep/resume, sign-in, shutdown) and the PC's own idle/active transitions can send Wake-on-LAN or a power key to the TV. Off by default.
-- **Fluent design**: light, dark, and system themes, accent colors, and a tray icon, in the same visual language as [LTF MediaBox](https://github.com/LatinoF/LTF-MediaBox).
+- **Fluent design**: light, dark, and system themes, accent colors (presets or any custom color), eleven bundled fonts, five icon libraries in filled or outline style, and a choice of TV-themed tray icons, in the same visual language as [LTF MediaBox](https://github.com/LatinoF/LTF-MediaBox).
+- **Your data, portable**: export settings, TVs, and pairing tokens to a password-encrypted file and import them on another PC.
 - **Updates**: checks GitHub releases, verifies the download against its published checksum, and installs it in place.
 
 ## Install

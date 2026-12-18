@@ -1,3 +1,7 @@
+## v1.2.0 - 2026-12-18
+- **Type:** minor
+- **Description:** Rebuilt Settings as a 1:1 port of LTF MediaBox's: full-width icon tab bar, two-column setting cards, Appearance as an icon tab bar, a Font list with 11 bundled fonts, Icon library (5) and Icon type choices that drive every icon including the sidebar, accent swatches with a custom-color picker, a choice of 13 TV/monitor tray icons that follow a light or dark taskbar, and a Data tab with open folder, password-encrypted export/import of settings, TVs, and pairing tokens, and reset with confirmation. The window now remembers its position and size, and its title shows the version.
+- **Notes:** A Shield icon was added to all nine icon sets for the Protection page; tray icons are made from the bundled libraries' TV and monitor symbols.
 ## v1.1.0 - 2026-12-18
 - **Type:** minor
 - **Description:** Restructured Settings into tabs (General, Customization, Data), matching LTF MediaBox's layout; added real theme (light/system/dark) and accent-color customization, previously stored but never applied or exposed in the UI. Added an update system: checks LTF-Samsung-Companion's GitHub releases, verifies the download against its published SHA-256 checksum, and installs it in place, with an opt-in automatic-install toggle. Published the project to a public GitHub repository (LatinoF/LTF-Samsung-Companion).
