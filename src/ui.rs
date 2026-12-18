@@ -359,6 +359,16 @@ impl SamsungCompanion {
             }
         );
 
+        // Input removed the overlay by itself; the state follows it.
+        if self.overlay.as_ref().is_some_and(overlay::Overlay::take_dismissed) {
+            if std::mem::take(&mut self.previewing) {
+                self.push_log("Protection preview ended by user input".into());
+            }
+            if std::mem::take(&mut self.protecting) {
+                self.push_log("Protection dismissed by user activity".into());
+            }
+        }
+
         let idle_now = idle::is_idle(&self.settings.protection, &snapshot);
         if idle_now && !self.user_idle {
             self.user_idle = true;

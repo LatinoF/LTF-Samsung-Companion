@@ -1,3 +1,6 @@
+## v1.2.1 - 2026-12-18
+- **Type:** patch
+- **Description:** Fixed the protection overlay staying on screen with no way to remove it: it covered every monitor, the app's own "Stop preview" button included, and nothing dismissed it. Any mouse movement, click, or key press now removes it at once, like a screensaver, both for the preview and for idle protection; the pointer is hidden over the black area.
 ## v1.2.0 - 2026-12-18
 - **Type:** minor
 - **Description:** Rebuilt Settings as a 1:1 port of LTF MediaBox's: full-width icon tab bar, two-column setting cards, Appearance as an icon tab bar, a Font list with 11 bundled fonts, Icon library (5) and Icon type choices that drive every icon including the sidebar, accent swatches with a custom-color picker, a choice of 13 TV/monitor tray icons that follow a light or dark taskbar, and a Data tab with open folder, password-encrypted export/import of settings, TVs, and pairing tokens, and reset with confirmation. The window now remembers its position and size, and its title shows the version.

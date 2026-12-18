@@ -318,6 +318,7 @@ impl SamsungCompanion {
                     })
                     .into(),
                     dim(self.idle_status.clone()),
+                    dim("The black screen ends with any mouse movement or key press."),
                 ],
             ),
             if self.previewing {
