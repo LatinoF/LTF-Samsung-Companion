@@ -34,7 +34,7 @@ fn client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
     // to the address the person entered, on their own network.
     reqwest::blocking::Client::builder()
         .timeout(timeout)
-        .connect_timeout(Duration::from_secs(5))
+        .connect_timeout(timeout.min(Duration::from_secs(5)))
         .danger_accept_invalid_certs(true)
         // The TV's server rejects lower-case header names with 400.
         .http1_title_case_headers()
@@ -92,12 +92,22 @@ fn describe_error(code: Option<i64>) -> String {
 }
 
 fn call(address: &str, token: &str, method: &str, value: Option<(&str, Value)>) -> Result<Value, String> {
+    call_within(address, token, method, value, CALL_TIMEOUT)
+}
+
+fn call_within(
+    address: &str,
+    token: &str,
+    method: &str,
+    value: Option<(&str, Value)>,
+    timeout: Duration,
+) -> Result<Value, String> {
     let mut params = Map::new();
     params.insert("AccessToken".into(), Value::String(token.into()));
     if let Some((key, value)) = value {
         params.insert(key.into(), value);
     }
-    request(address, method, Some(params), CALL_TIMEOUT)
+    request(address, method, Some(params), timeout)
 }
 
 fn field(result: &Value, key: &str) -> Result<Value, String> {
@@ -131,7 +141,18 @@ pub fn set_power(address: &str, token: &str, on: bool) -> Result<(), String> {
 }
 
 pub fn power_on(address: &str, token: &str) -> Result<bool, String> {
-    let result = call(address, token, "powerControl", None)?;
+    power_on_within(address, token, CALL_TIMEOUT)
+}
+
+/// Like `set_power`, giving up after `timeout`.
+pub fn set_power_within(address: &str, token: &str, on: bool, timeout: Duration) -> Result<(), String> {
+    let value = if on { "powerOn" } else { "powerOff" };
+    call_within(address, token, "powerControl", Some(("power", json!(value))), timeout).map(|_| ())
+}
+
+/// Like `power_on`, giving up after `timeout`.
+pub fn power_on_within(address: &str, token: &str, timeout: Duration) -> Result<bool, String> {
+    let result = call_within(address, token, "powerControl", None, timeout)?;
     Ok(field(&result, "power")?.as_str() == Some("powerOn"))
 }
 

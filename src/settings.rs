@@ -116,28 +116,27 @@ impl Default for ProtectionSettings {
 /// A Windows lifecycle or session event that can trigger the TV to turn on
 /// or off. Stored by key, so new events can be added without breaking saved
 /// settings.
-pub const TURN_ON_EVENTS: [(&str, &str); 5] = [
-    ("startup", "Windows starts"),
-    ("login", "User logs in"),
-    ("resume", "PC resumes from sleep"),
-    ("unlock", "Session unlocks"),
-    ("activity", "User becomes active after idle"),
-];
-pub const TURN_OFF_EVENTS: [(&str, &str); 5] = [
-    ("shutdown", "Windows shuts down"),
-    ("reboot", "Windows restarts"),
-    ("lock", "Session locks"),
-    ("sleep", "PC goes to sleep"),
-    ("idle", "User becomes idle"),
+/// An automation event: settings key and label.
+pub type AutomationEvent = (&'static str, &'static str);
+
+/// Automation events in pairs: each turn-on event next to its opposite.
+pub const AUTOMATION_EVENTS: [(AutomationEvent, AutomationEvent); 7] = [
+    (("startup", "Windows starts"), ("shutdown", "Windows shuts down")),
+    (("restarted", "Windows starts after a restart"), ("reboot", "Windows restarts")),
+    (("login", "User signs in"), ("logoff", "User signs out")),
+    (("unlock", "Session unlocks"), ("lock", "Session locks")),
+    (("resume", "PC wakes from sleep"), ("sleep", "PC goes to sleep")),
+    (("hibernate_resume", "PC wakes from hibernation"), ("hibernate", "PC hibernates")),
+    (("activity", "User becomes active after idle"), ("idle", "User becomes idle")),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutomationSettings {
-    /// Keys of `TURN_ON_EVENTS` that are enabled. Starts empty: automation is
+    /// Turn-on keys of `AUTOMATION_EVENTS` that are enabled. Starts empty: automation is
     /// opt-in rather than assumed safe for an unverified device.
     pub turn_on: std::collections::BTreeSet<String>,
-    /// Keys of `TURN_OFF_EVENTS` that are enabled.
+    /// Turn-off keys of `AUTOMATION_EVENTS` that are enabled.
     pub turn_off: std::collections::BTreeSet<String>,
 }
 

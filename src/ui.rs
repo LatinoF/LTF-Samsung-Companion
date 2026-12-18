@@ -1,4 +1,5 @@
 use crate::{
+    automation,
     backup, credentials, fonts, idle, ipcontrol, layout, overlay, samsung, session,
     settings::{self, AppSettings},
     startup, tray, update, window_state, wol,
@@ -149,12 +150,6 @@ impl Condition {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Direction {
-    TurnOn,
-    TurnOff,
-}
-
 /// An action on one TV, run in the background.
 #[derive(Clone, Debug)]
 pub(crate) enum DeviceAction {
@@ -205,7 +200,8 @@ pub enum Message {
     TestDevice(String, DeviceAction),
     /// Result of an automation action: device id, label, outcome and a new
     /// remote-control token.
-    TestDeviceResult(String, String, Result<String, String>, Option<String>),
+    /// An automation ran, or nothing was enabled for its event.
+    AutomationFired(Option<automation::Fired>),
     /// Result of an IP Control action.
     IpControlDone(Box<IpDone>),
     /// Brightness slider moved, by device id.
@@ -372,7 +368,8 @@ pub struct SamsungCompanion {
     idle_details: String,
 
     _session_listener: Option<session::SessionListener>,
-    pending_system_events: Arc<Mutex<Vec<session::SystemEvent>>>,
+    /// Automations run by the session listener, to log.
+    automation_fired: Arc<Mutex<Vec<automation::Fired>>>,
     /// True until the first successful tray setup has applied the
     /// "start minimized" preference.
     hide_at_start: bool,
@@ -527,6 +524,7 @@ fn now_label() -> String {
 
 impl SamsungCompanion {
     fn save_settings(&mut self) {
+        automation::configure(&self.settings.automation, &self.settings.devices, &self.credentials);
         if !self.settings_writable {
             self.status =
                 "Settings could not be loaded; the existing file was not overwritten.".into();
@@ -538,6 +536,7 @@ impl SamsungCompanion {
     }
 
     fn save_credentials(&mut self) {
+        automation::configure(&self.settings.automation, &self.settings.devices, &self.credentials);
         if let Err(error) = credentials::save(&self.credentials) {
             self.status = error;
         }
@@ -589,10 +588,10 @@ impl SamsungCompanion {
         let idle_now = !covered.is_empty();
         if idle_now && !self.user_idle {
             self.user_idle = true;
-            self.fire_automation(Direction::TurnOff, "idle", "the PC became idle", context);
+            self.fire_automation(false, "idle", "the PC became idle", context);
         } else if !idle_now && self.user_idle {
             self.user_idle = false;
-            self.fire_automation(Direction::TurnOn, "activity", "the PC became active again", context);
+            self.fire_automation(true, "activity", "the PC became active again", context);
         }
 
         if !self.previewing
@@ -612,83 +611,60 @@ impl SamsungCompanion {
             }
         }
 
-        let events = self
-            .pending_system_events
+        let fired = self
+            .automation_fired
             .lock()
-            .map(|mut events| std::mem::take(&mut *events))
+            .map(|mut fired| std::mem::take(&mut *fired))
             .unwrap_or_default();
-        for event in events {
-            self.handle_system_event(event, context);
+        for fired in fired {
+            self.automation_done(fired, context);
         }
     }
 
-    fn handle_system_event(&mut self, event: session::SystemEvent, context: &ComponentContext<Self>) {
-        match event {
-            session::SystemEvent::SessionLock => {
-                self.fire_automation(Direction::TurnOff, "lock", "the session locked", context);
-            }
-            session::SystemEvent::SessionUnlock => {
-                self.fire_automation(Direction::TurnOn, "unlock", "the session unlocked", context);
-            }
-            session::SystemEvent::Suspend => {
-                self.fire_automation(Direction::TurnOff, "sleep", "the PC went to sleep", context);
-            }
-            session::SystemEvent::Resume => {
-                self.fire_automation(Direction::TurnOn, "resume", "the PC resumed from sleep", context);
-            }
-            session::SystemEvent::SessionClosing => {
-                self.fire_automation(
-                    Direction::TurnOff,
-                    "shutdown",
-                    "Windows is closing the session",
-                    context,
-                );
-                self.fire_automation(
-                    Direction::TurnOff,
-                    "reboot",
-                    "Windows is closing the session",
-                    context,
-                );
-            }
+    /// Logs what an automation did and refreshes the TVs it touched.
+    fn automation_done(&mut self, fired: automation::Fired, context: &ComponentContext<Self>) {
+        self.push_log(format!("Automation: {}", fired.reason));
+        for report in fired.reports {
+            self.device_result(report.device_id, report.label.into(), report.outcome, report.key_token);
         }
+        self.refresh_devices(context);
     }
 
-    /// Sends the device-level action for one automation trigger, if the
-    /// user enabled that trigger (opt-in, default off) and devices exist.
-    ///
-    /// With IP Control paired, the TV gets an explicit power on or off.
-    /// Without it, turning on uses Wake-on-LAN and turning off sends
-    /// `KEY_POWER`, a toggle, only when the TV reports that it is on.
+    /// Records the result of an action on one TV.
+    fn device_result(
+        &mut self,
+        id: String,
+        label: String,
+        outcome: Result<String, String>,
+        new_token: Option<String>,
+    ) {
+        let device_name = self
+            .device_by_id(&id)
+            .map_or_else(|| "TV".to_string(), |device| device.name.clone());
+        if let Some(token) = new_token {
+            self.credentials.tokens.insert(id.clone(), token);
+            self.save_credentials();
+        }
+        let text = match &outcome {
+            Ok(text) => text.clone(),
+            Err(error) => error.clone(),
+        };
+        self.device_status.insert(id, text.clone());
+        self.push_log(format!("{device_name}: {label} — {text}"));
+    }
+
+    /// Idle and activity automations, from the idle check.
     fn fire_automation(
         &mut self,
-        direction: Direction,
+        on: bool,
         key: &'static str,
-        reason: &str,
+        reason: &'static str,
         context: &ComponentContext<Self>,
     ) {
-        let enabled = match direction {
-            Direction::TurnOn => self.settings.automation.turn_on.contains(key),
-            Direction::TurnOff => self.settings.automation.turn_off.contains(key),
-        };
-        if !enabled || self.settings.devices.is_empty() {
-            return;
-        }
-        self.push_log(format!("Automation: {reason}"));
-        for device in self.settings.devices.clone() {
-            let device_id = device.id.clone();
-            let ip_token = self.credentials.ip_tokens.get(&device.id).cloned();
-            let key_token = self.credentials.tokens.get(&device.id).cloned();
-            let on = matches!(direction, Direction::TurnOn);
-            if ip_token.is_none() && on && device.mac.trim().is_empty() {
-                continue;
-            }
-            context.spawn_background(move |_| {
-                let label = if on { "Automation: turn on" } else { "Automation: turn off" };
-                let mut new_key_token = None;
-                let outcome = automation_power(&device, ip_token.as_deref(), key_token.as_deref(), on, &mut new_key_token);
-                Message::TestDeviceResult(device_id, label.into(), outcome, new_key_token)
-            });
-        }
+        context.spawn_background(move |_| {
+            let budget = Duration::from_secs(if on { 45 } else { 10 });
+            Message::AutomationFired(automation::run(&[key], on, reason, budget))
+        });
     }
 
     /// Runs an action on one TV in the background. `quiet` actions are
@@ -848,14 +824,11 @@ impl Component for SamsungCompanion {
         .err();
         let credentials = credentials::load().unwrap_or_default();
         let overlay = overlay::Overlay::start().ok();
-        let pending_system_events = Arc::new(Mutex::new(Vec::new()));
-        let events_for_listener = Arc::clone(&pending_system_events);
-        let session_listener = session::SessionListener::start(move |event| {
-            if let Ok(mut events) = events_for_listener.lock() {
-                events.push(event);
-            }
-        })
-        .ok();
+        let automation_fired = Arc::new(Mutex::new(Vec::new()));
+        automation::configure(&settings.automation, &settings.devices, &credentials);
+        let sink = Arc::clone(&automation_fired);
+        let session_listener =
+            session::SessionListener::start(move |event| on_system_event(event, &sink)).ok();
         context.spawn_background(|_| {
             std::thread::sleep(IDLE_TICK_INTERVAL);
             Message::Tick
@@ -932,7 +905,7 @@ impl Component for SamsungCompanion {
             protection_state,
             idle_details: String::new(),
             _session_listener: session_listener,
-            pending_system_events,
+            automation_fired,
             hide_at_start: minimized,
             settings_tab: "General",
             high_contrast_color,
@@ -1103,20 +1076,10 @@ impl Component for SamsungCompanion {
                     self.start_device_action(&device, action, false, context);
                 }
             }
-            Message::TestDeviceResult(id, label, outcome, new_token) => {
-                let device_name = self
-                    .device_by_id(&id)
-                    .map_or_else(|| "TV".to_string(), |device| device.name.clone());
-                if let Some(token) = new_token {
-                    self.credentials.tokens.insert(id.clone(), token);
-                    self.save_credentials();
+            Message::AutomationFired(fired) => {
+                if let Some(fired) = fired {
+                    self.automation_done(fired, context);
                 }
-                let text = match &outcome {
-                    Ok(text) => text.clone(),
-                    Err(error) => error.clone(),
-                };
-                self.device_status.insert(id, text.clone());
-                self.push_log(format!("{device_name}: {label} — {text}"));
             }
             Message::IpControlDone(done) => {
                 let IpDone { id, label, outcome, token, key_token, state, quiet } = *done;
@@ -1699,8 +1662,21 @@ impl Component for SamsungCompanion {
             }
             Message::AppStarted => {
                 self.refresh_devices(context);
-                self.fire_automation(Direction::TurnOn, "startup", "Windows started", context);
-                self.fire_automation(Direction::TurnOn, "login", "the user logged in", context);
+                context.spawn_background(|_| {
+                    let keys = automation::start_events();
+                    let reason = if keys.contains(&"restarted") {
+                        "Windows started after a restart"
+                    } else if keys.contains(&"startup") {
+                        "Windows started"
+                    } else {
+                        "the user signed in"
+                    };
+                    Message::AutomationFired(if keys.is_empty() {
+                        None
+                    } else {
+                        automation::run(&keys, true, reason, Duration::from_secs(60))
+                    })
+                });
             }
             Message::InitializeTray => {
                 window_state::watch();
@@ -2001,6 +1977,43 @@ fn automation_power(
             wol::wake(&device.mac).map(|()| "Woke it with Wake-on-LAN".to_string())
         }
         Err(error) => Err(error),
+    }
+}
+
+/// Runs the automation for a Windows event, on the session listener's
+/// thread. Events that take the PC down are handled before returning, so
+/// Windows waits for them; the others run on their own thread.
+fn on_system_event(event: session::SystemEvent, sink: &Arc<Mutex<Vec<automation::Fired>>>) {
+    use automation::Ending;
+    use session::SystemEvent as Event;
+    let (key, on, reason, seconds, wait) = match event {
+        Event::SessionLock => ("lock", false, "the session locked", 10, false),
+        Event::SessionUnlock => ("unlock", true, "the session unlocked", 45, false),
+        // Windows gives about two seconds before it suspends.
+        Event::Sleep => ("sleep", false, "the PC is going to sleep", 3, true),
+        Event::Hibernate => ("hibernate", false, "the PC is hibernating", 3, true),
+        Event::WakeFromSleep => ("resume", true, "the PC woke from sleep", 60, false),
+        Event::WakeFromHibernation => {
+            ("hibernate_resume", true, "the PC woke from hibernation", 60, false)
+        }
+        Event::SessionEnding(Ending::SignOut) => ("logoff", false, "the user is signing out", 8, true),
+        Event::SessionEnding(Ending::Restart) => ("reboot", false, "Windows is restarting", 8, true),
+        Event::SessionEnding(Ending::Shutdown) => {
+            ("shutdown", false, "Windows is shutting down", 8, true)
+        }
+    };
+    let sink = Arc::clone(sink);
+    let job = move || {
+        if let Some(fired) = automation::run(&[key], on, reason, Duration::from_secs(seconds))
+            && let Ok(mut list) = sink.lock()
+        {
+            list.push(fired);
+        }
+    };
+    if wait {
+        job();
+    } else {
+        std::thread::spawn(job);
     }
 }
 

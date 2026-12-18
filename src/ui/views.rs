@@ -961,10 +961,11 @@ impl SamsungCompanion {
                 ),
             )
         };
-        let turn_on = settings::TURN_ON_EVENTS.iter().map(|(key, label)| {
+        // Same order on both sides: each event faces its opposite.
+        let turn_on = settings::AUTOMATION_EVENTS.iter().map(|((key, label), _)| {
             event_toggle(key, label, self.settings.automation.turn_on.contains(*key), false)
         });
-        let turn_off = settings::TURN_OFF_EVENTS.iter().map(|(key, label)| {
+        let turn_off = settings::AUTOMATION_EVENTS.iter().map(|(_, (key, label))| {
             event_toggle(key, label, self.settings.automation.turn_off.contains(*key), true)
         });
         let half = (self.content_width() - 16.0) / 2.0;
@@ -974,10 +975,11 @@ impl SamsungCompanion {
         stack(vec![
             page_header("Automation", &self.status),
             dim(
-                "Turn ON sends a Wake-on-LAN packet to every TV with a MAC address \
-                 set. Turn OFF sends KEY_POWER to every TV; on most models this \
-                 toggles power, so verify it actually turns the TV off rather than \
-                 on before relying on it.",
+                "Applies to every TV. Before acting, the app reads each TV's power \
+                 state and leaves a TV that is already on or off alone. Turn OFF \
+                 runs before Windows signs out, restarts, shuts down, sleeps or \
+                 hibernates, while the network is still up. Turn ON uses IP Control \
+                 when the TV is paired and Wake-on-LAN when it does not answer.",
             ),
             if one_column {
                 stack(vec![on, off])

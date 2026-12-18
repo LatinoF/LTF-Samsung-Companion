@@ -1,3 +1,8 @@
+## v1.5.0 - 2026-12-18
+- **Type:** minor
+- **Description:** Automation rebuilt on real Windows events: new hibernation and sign-out events, paired turn-on/turn-off lists, power state checked before every action, turn-off runs before Windows goes down.
+- **Notes:** Restart vs shutdown and sleep vs hibernation are read from the System event log; shutdown, restart and sign-out were not tested live.
+
 ## v1.4.0 - 2026-12-18
 - **Type:** minor
 - **Description:** Devices page rebuilt: TVs found automatically on the network (name, model, MAC filled in), add/edit dialog, one power button that toggles with Wake-on-LAN fallback, live status, brightness and input; remote-key test tools removed.
