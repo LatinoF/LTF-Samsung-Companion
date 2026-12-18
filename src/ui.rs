@@ -93,6 +93,60 @@ impl Page {
     }
 }
 
+/// One condition of an application exception.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Condition {
+    Running,
+    Foreground,
+    Fullscreen,
+    Video,
+}
+
+impl Condition {
+    pub(crate) const ALL: [Condition; 4] = [
+        Condition::Running,
+        Condition::Foreground,
+        Condition::Fullscreen,
+        Condition::Video,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Condition::Running => "Running",
+            Condition::Foreground => "In front",
+            Condition::Fullscreen => "Fullscreen",
+            Condition::Video => "Playing video",
+        }
+    }
+
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Condition::Running => "Whenever the app is open, whatever it is doing.",
+            Condition::Foreground => "While the app is the active window.",
+            Condition::Fullscreen => "While the app runs and something is fullscreen.",
+            Condition::Video => "While the app runs and video keeps the display on.",
+        }
+    }
+
+    pub(crate) fn get(self, exception: &settings::ProcessException) -> bool {
+        match self {
+            Condition::Running => exception.while_running,
+            Condition::Foreground => exception.while_foreground,
+            Condition::Fullscreen => exception.while_fullscreen,
+            Condition::Video => exception.while_display_lock,
+        }
+    }
+
+    pub(crate) fn set(self, exception: &mut settings::ProcessException, value: bool) {
+        match self {
+            Condition::Running => exception.while_running = value,
+            Condition::Foreground => exception.while_foreground = value,
+            Condition::Fullscreen => exception.while_fullscreen = value,
+            Condition::Video => exception.while_display_lock = value,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Direction {
     TurnOn,
@@ -142,16 +196,22 @@ pub enum Message {
 
     ProtectionEnabledChanged(bool),
     IdleMinutesChanged(String),
+    StepIdleMinutes(i64),
     IgnoreFullscreenChanged(bool),
     IgnoreManualScreensaverChanged(bool),
     IgnoreVideoWakeLockChanged(bool),
+    /// Opens the exception dialog, to add one or to change the one at an index.
+    OpenExceptionDialog(Option<usize>),
+    ExceptionDialogClosed(ContentDialogResult),
+    RunningAppsLoaded(Vec<(String, String)>),
+    RunningAppChosen(Option<usize>),
+    BrowseExceptionExe,
+    ExceptionExePicked(Option<PathBuf>),
     ExceptionBinaryChanged(String),
     ExceptionNameChanged(String),
-    ExceptionWhileRunningChanged(bool),
-    ExceptionWhileForegroundChanged(bool),
-    ExceptionWhileFullscreenChanged(bool),
-    ExceptionWhileDisplayLockChanged(bool),
-    AddException,
+    ExceptionConditionChanged(Condition, bool),
+    ExceptionEnabled(usize, bool),
+    ExceptionCondition(usize, Condition, bool),
     RemoveException(usize),
 
     ToggleTurnOn(&'static str, bool),
@@ -228,12 +288,13 @@ pub struct SamsungCompanion {
     device_status: BTreeMap<String, String>,
     custom_key_inputs: BTreeMap<String, String>,
 
-    exception_binary_input: String,
-    exception_name_input: String,
-    exception_while_running: bool,
-    exception_while_foreground: bool,
-    exception_while_fullscreen: bool,
-    exception_while_display_lock: bool,
+    idle_minutes_input: String,
+    /// Open while set; holds the index of the exception being changed.
+    exception_dialog: Option<Option<usize>>,
+    /// The exception being written in the dialog.
+    exception_form: settings::ProcessException,
+    /// Apps with a window, offered in the dialog, as name and path.
+    running_apps: Vec<(String, String)>,
 
     /// Session-only; not written to disk.
     log: Vec<String>,
@@ -282,6 +343,19 @@ fn apply_font(id: &str) -> Result<(), String> {
     crate::accent::set_font(font.source()?.as_deref())?;
     layout::set_text_scale(font.width);
     Ok(())
+}
+
+/// Readable name of an executable: its file name without the extension.
+fn friendly_name(binary: &str) -> String {
+    let name = binary.rsplit(['\\', '/']).next().unwrap_or(binary);
+    let stem = name
+        .strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".EXE"))
+        .unwrap_or(name);
+    let mut chars = stem.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 fn yes_no(value: bool) -> &'static str {
@@ -584,6 +658,7 @@ impl Component for SamsungCompanion {
                 Message::UpdateChecked(false, update::check())
             });
         }
+        let idle_minutes_input = settings.protection.idle_minutes.to_string();
         Self {
             page: Page::Dashboard,
             pane_open: false,
@@ -605,12 +680,10 @@ impl Component for SamsungCompanion {
             device_busy: BTreeSet::new(),
             device_status: BTreeMap::new(),
             custom_key_inputs: BTreeMap::new(),
-            exception_binary_input: String::new(),
-            exception_name_input: String::new(),
-            exception_while_running: true,
-            exception_while_foreground: false,
-            exception_while_fullscreen: false,
-            exception_while_display_lock: false,
+            idle_minutes_input,
+            exception_dialog: None,
+            exception_form: settings::ProcessException::default(),
+            running_apps: Vec::new(),
             log: Vec::new(),
             overlay,
             protecting: false,
@@ -778,10 +851,25 @@ impl Component for SamsungCompanion {
                 self.save_settings();
             }
             Message::IdleMinutesChanged(value) => {
-                if let Ok(minutes) = value.trim().parse::<u32>() {
-                    self.settings.protection.idle_minutes = minutes.clamp(1, 480);
+                if let Ok(minutes) = value.trim().parse::<u32>()
+                    && (1..=480).contains(&minutes)
+                    && self.settings.protection.idle_minutes != minutes
+                {
+                    self.settings.protection.idle_minutes = minutes;
                     self.save_settings();
                 }
+                self.idle_minutes_input = value;
+            }
+            Message::StepIdleMinutes(step) => {
+                let current = self
+                    .idle_minutes_input
+                    .trim()
+                    .parse::<i64>()
+                    .unwrap_or(i64::from(self.settings.protection.idle_minutes));
+                let minutes = current.saturating_add(step).clamp(1, 480);
+                self.idle_minutes_input = minutes.to_string();
+                self.settings.protection.idle_minutes = minutes as u32;
+                self.save_settings();
             }
             Message::IgnoreFullscreenChanged(value) => {
                 self.settings.protection.ignore_fullscreen = value;
@@ -795,44 +883,94 @@ impl Component for SamsungCompanion {
                 self.settings.protection.ignore_video_wake_lock = value;
                 self.save_settings();
             }
-            Message::ExceptionBinaryChanged(value) => self.exception_binary_input = value,
-            Message::ExceptionNameChanged(value) => self.exception_name_input = value,
-            Message::ExceptionWhileRunningChanged(value) => self.exception_while_running = value,
-            Message::ExceptionWhileForegroundChanged(value) => {
-                self.exception_while_foreground = value;
+            Message::OpenExceptionDialog(index) => {
+                self.exception_form = index
+                    .and_then(|index| self.settings.protection.exceptions.get(index))
+                    .cloned()
+                    .unwrap_or_default();
+                self.exception_dialog = Some(index);
+                context.spawn_background(|_| Message::RunningAppsLoaded(idle::windowed_apps()));
             }
-            Message::ExceptionWhileFullscreenChanged(value) => {
-                self.exception_while_fullscreen = value;
-            }
-            Message::ExceptionWhileDisplayLockChanged(value) => {
-                self.exception_while_display_lock = value;
-            }
-            Message::AddException => {
-                let binary = self.exception_binary_input.trim();
-                if binary.is_empty() {
-                    self.status = "Enter an executable name, such as vlc.exe".into();
+            Message::ExceptionDialogClosed(result) => {
+                // Reported once per way of closing; only the first counts.
+                let Some(index) = self.exception_dialog.take() else {
+                    return;
+                };
+                let mut exception = std::mem::take(&mut self.exception_form);
+                exception.binary = exception.binary.trim().to_string();
+                exception.friendly_name = exception.friendly_name.trim().to_string();
+                if result != ContentDialogResult::Primary || exception.binary.is_empty() {
                     return;
                 }
-                let friendly_name = if self.exception_name_input.trim().is_empty() {
-                    binary.to_string()
-                } else {
-                    self.exception_name_input.trim().to_string()
-                };
-                self.settings.protection.exceptions.push(settings::ProcessException {
-                    binary: binary.to_string(),
-                    friendly_name,
-                    while_running: self.exception_while_running,
-                    while_foreground: self.exception_while_foreground,
-                    while_fullscreen: self.exception_while_fullscreen,
-                    while_display_lock: self.exception_while_display_lock,
-                });
-                self.exception_binary_input.clear();
-                self.exception_name_input.clear();
-                self.exception_while_running = true;
-                self.exception_while_foreground = false;
-                self.exception_while_fullscreen = false;
-                self.exception_while_display_lock = false;
+                if exception.friendly_name.is_empty() {
+                    exception.friendly_name = friendly_name(&exception.binary);
+                }
+                if !Condition::ALL.iter().any(|condition| condition.get(&exception)) {
+                    exception.while_running = true;
+                }
+                let exceptions = &mut self.settings.protection.exceptions;
+                match index.filter(|index| *index < exceptions.len()) {
+                    Some(index) => exceptions[index] = exception,
+                    None => exceptions.push(exception),
+                }
                 self.save_settings();
+            }
+            Message::RunningAppsLoaded(apps) => self.running_apps = apps,
+            Message::RunningAppChosen(index) => {
+                if let Some((name, path)) = index.and_then(|index| self.running_apps.get(index)) {
+                    self.exception_form.binary.clone_from(name);
+                    self.exception_form.path.clone_from(path);
+                    self.exception_form.friendly_name = friendly_name(name);
+                }
+            }
+            Message::BrowseExceptionExe => {
+                context.spawn_background(|_| {
+                    Message::ExceptionExePicked(
+                        rfd::FileDialog::new()
+                            .set_title("Choose an application")
+                            .add_filter("Applications", &["exe"])
+                            .pick_file(),
+                    )
+                });
+            }
+            Message::ExceptionExePicked(file) => {
+                if let Some(file) = file
+                    && let Some(name) = file.file_name()
+                {
+                    let name = name.to_string_lossy().into_owned();
+                    self.exception_form.friendly_name = friendly_name(&name);
+                    self.exception_form.binary = name;
+                    self.exception_form.path = file.display().to_string();
+                }
+            }
+            Message::ExceptionBinaryChanged(value) => {
+                if value != self.exception_form.binary {
+                    // A typed name no longer belongs to the chosen file.
+                    self.exception_form.path.clear();
+                    self.exception_form.binary = value;
+                }
+            }
+            Message::ExceptionNameChanged(value) => self.exception_form.friendly_name = value,
+            Message::ExceptionConditionChanged(condition, value) => {
+                condition.set(&mut self.exception_form, value);
+            }
+            Message::ExceptionEnabled(index, value) => {
+                if let Some(exception) = self.settings.protection.exceptions.get_mut(index)
+                    && exception.enabled != value
+                {
+                    exception.enabled = value;
+                    self.save_settings();
+                }
+            }
+            Message::ExceptionCondition(index, condition, value) => {
+                if let Some(exception) = self.settings.protection.exceptions.get_mut(index) {
+                    condition.set(exception, value);
+                    // Without any condition it would never apply.
+                    if !Condition::ALL.iter().any(|condition| condition.get(exception)) {
+                        exception.while_running = true;
+                    }
+                    self.save_settings();
+                }
             }
             Message::RemoveException(index) => {
                 if index < self.settings.protection.exceptions.len() {

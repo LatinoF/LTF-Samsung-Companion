@@ -34,8 +34,13 @@ pub struct Device {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProcessException {
+    /// Off keeps the exception without applying it.
+    pub enabled: bool,
     pub binary: String,
     pub friendly_name: String,
+    /// Full path chosen with the picker, shown for reference only: matching
+    /// uses `binary`.
+    pub path: String,
     /// Suppresses idle protection unconditionally while the process runs.
     pub while_running: bool,
     pub while_foreground: bool,
@@ -46,8 +51,10 @@ pub struct ProcessException {
 impl Default for ProcessException {
     fn default() -> Self {
         Self {
+            enabled: true,
             binary: String::new(),
             friendly_name: String::new(),
+            path: String::new(),
             while_running: true,
             while_foreground: false,
             while_fullscreen: false,

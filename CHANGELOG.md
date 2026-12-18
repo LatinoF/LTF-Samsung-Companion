@@ -1,3 +1,7 @@
+## v1.2.2 - 2026-12-18
+- **Type:** patch
+- **Description:** Restyled the Protection page into two columns: controls on the left (status and preview, the protection switch, an idle-timeout stepper, and the ignore options), application exceptions on the right. Exceptions are cards with an on/off switch, edit and remove buttons, and quick condition toggles (Running, In front, Fullscreen, Playing video), followed by an "Add exception" card that opens a dialog to choose an open app from a list or browse for an .exe, set its name, and pick its conditions.
+- **Notes:** Exceptions gained an on/off state and remember the chosen file's path; existing exceptions load as on.
 ## v1.2.1 - 2026-12-18
 - **Type:** patch
 - **Description:** Fixed the protection overlay staying on screen with no way to remove it: it covered every monitor, the app's own "Stop preview" button included, and nothing dismissed it. Any mouse movement, click, or key press now removes it at once, like a screensaver, both for the preview and for idle protection; the pointer is hidden over the black area.

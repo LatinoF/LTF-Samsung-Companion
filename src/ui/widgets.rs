@@ -400,6 +400,92 @@ pub fn switch(name: &str, value: bool, callback: Callback<bool>) -> View {
         .into()
 }
 
+/// Whole number field with buttons to lower and raise it, as in LTF MediaBox.
+pub fn stepper(
+    ctx: &Ctx,
+    name: &str,
+    value: &str,
+    changed: Callback<String>,
+    decrease: Message,
+    increase: Message,
+) -> View {
+    let step = |column: i32, icon: Icon, label: String, message: Message| {
+        Border::new().grid_column(column).content(
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .automation_name(label)
+                .width(40.0)
+                .min_width(0.0)
+                .height(30.0)
+                .on_click(ctx.message(message))
+                .content(padded(0.0, small_icon(icon))),
+        )
+    };
+    Border::new()
+        .width(CONTROL_WIDTH)
+        .background(ThemeBrush::CardBackground)
+        .border_brush(ThemeBrush::CardStroke)
+        .border_thickness(1.0)
+        .corner_radius(4.0)
+        .content(
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                .children((
+                    step(0, Icon::Minus, format!("Decrease {name}"), decrease),
+                    Border::new()
+                        .grid_column(1)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .content(
+                            TextBox::new()
+                                // Without a box of its own, see vendor/windows-reactor.
+                                .automation_id("plain-")
+                                // Wrapping fields have no button to clear them.
+                                .text_wrapping(TextWrapping::Wrap)
+                                .automation_name(name)
+                                .min_width(0.0)
+                                .min_height(0.0)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .background(Color::transparent())
+                                .border_thickness(0.0)
+                                .text(value)
+                                .on_text_changed(changed),
+                        ),
+                    step(2, Icon::Add, format!("Increase {name}"), increase),
+                )),
+        )
+}
+
+/// Card-sized button that adds an item to the list above it.
+pub fn add_card(ctx: &Ctx, label: &str, msg: Message) -> View {
+    Button::new()
+        .style(ButtonStyle::Subtle)
+        .automation_name(label)
+        .min_width(0.0)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .on_click(ctx.message(msg))
+        .content(
+            Border::new()
+                // Covers the padding of the button, so the frame fills it.
+                .margin(Thickness::new(-11.0, -5.0, -11.0, -6.0))
+                .min_height(88.0)
+                .border_brush(ThemeBrush::CardStroke)
+                .border_thickness(1.0)
+                .corner_radius(8.0)
+                .content(
+                    StackPanel::new()
+                        .spacing(6.0)
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .children((
+                            Border::new()
+                                .horizontal_alignment(HorizontalAlignment::Center)
+                                .content(sized_icon(Icon::Add, 24.0)),
+                            middle_dim(label).horizontal_alignment(HorizontalAlignment::Center),
+                        )),
+                ),
+        )
+}
 /// Input with its name above it.
 pub fn named(name: &str, control: impl Into<View>) -> View {
     stack_spaced(4.0, vec![middle_dim(name).into(), control.into()])

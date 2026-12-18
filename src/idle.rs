@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    EnumWindows, GetForegroundWindow, GetWindowLongW, GetWindowTextLengthW, GetWindowRect, GetWindowThreadProcessId,
     IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
 };
 
@@ -225,6 +225,57 @@ pub fn foreground_process_name() -> Option<String> {
     }
 }
 
+/// Apps with a visible window, as file name and full path, sorted by name and
+/// without this app. Offered as choices for an exception.
+pub fn windowed_apps() -> Vec<(String, String)> {
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) != 0
+                && (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32) & WS_EX_TOOLWINDOW == 0
+                && GetWindowTextLengthW(hwnd) > 0
+            {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                let pids = &mut *(lparam as *mut Vec<u32>);
+                if pid != 0 && pid != std::process::id() && !pids.contains(&pid) {
+                    pids.push(pid);
+                }
+            }
+            1
+        }
+    }
+    let mut pids: Vec<u32> = Vec::new();
+    unsafe {
+        EnumWindows(Some(collect), std::ptr::addr_of_mut!(pids) as isize);
+    }
+    let mut apps: Vec<(String, String)> = Vec::new();
+    for pid in pids {
+        let Some(path) = process_path(pid) else {
+            continue;
+        };
+        let name = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+        if !apps.iter().any(|(known, _)| known.eq_ignore_ascii_case(&name)) {
+            apps.push((name, path));
+        }
+    }
+    apps.sort_by_key(|(name, _)| name.to_lowercase());
+    apps
+}
+
+fn process_path(pid: u32) -> Option<String> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut buffer = [0u16; 1024];
+        let mut size = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut size);
+        CloseHandle(process);
+        (ok != 0).then(|| String::from_utf16_lossy(&buffer[..size as usize]))
+    }
+}
+
 /// Executable file names (with extension, no path) of every running process.
 pub fn running_process_names() -> Vec<String> {
     let mut names = Vec::new();
@@ -284,7 +335,7 @@ pub fn is_suppressed(settings: &ProtectionSettings, snapshot: &IdleSnapshot) -> 
     if settings.ignore_video_wake_lock && display_wake_lock {
         return true;
     }
-    for exception in &settings.exceptions {
+    for exception in settings.exceptions.iter().filter(|exception| exception.enabled) {
         let is_running = snapshot
             .running_processes
             .iter()

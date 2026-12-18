@@ -304,38 +304,32 @@ impl SamsungCompanion {
     // -------------------------------------------------------- Protection
 
     fn protection_page(&self, ctx: &Ctx) -> View {
-        let mut items = vec![page_header("Protection", &self.status)];
-        items.push(card(split_row(
-            stack_spaced(
-                2.0,
-                vec![
-                    strong(if self.protecting {
-                        "Protection is currently engaged"
-                    } else if self.previewing {
-                        "Previewing protection"
-                    } else {
-                        "Protection is not currently engaged"
-                    })
-                    .into(),
-                    dim(self.idle_status.clone()),
-                    dim("The black screen ends with any mouse movement or key press."),
-                ],
-            ),
-            if self.previewing {
-                button(ctx, Icon::Pause, "Stop preview", Message::PreviewProtection(false))
-            } else {
-                button(
-                    ctx,
-                    Icon::Play,
-                    "Preview protection now",
-                    Message::PreviewProtection(true),
-                )
-            },
-        )));
-        let toggles = vec![
+        let controls = stack(vec![
+            card(split_row(
+                stack_spaced(
+                    2.0,
+                    vec![
+                        strong(if self.protecting {
+                            "Protection is engaged"
+                        } else if self.previewing {
+                            "Previewing protection"
+                        } else {
+                            "Protection is not engaged"
+                        })
+                        .into(),
+                        dim(self.idle_status.clone()),
+                        dim("The black screen ends with any mouse movement or key press."),
+                    ],
+                ),
+                if self.previewing {
+                    button(ctx, Icon::Pause, "Stop preview", Message::PreviewProtection(false))
+                } else {
+                    button(ctx, Icon::Play, "Preview", Message::PreviewProtection(true))
+                },
+            )),
             setting(
                 "Protect the TV when the PC is idle",
-                "Uses native panel-off when verified, otherwise an exact-black fullscreen overlay.",
+                "Covers every screen with exact black.",
                 switch(
                     "Protect the TV when the PC is idle",
                     self.settings.protection.enabled,
@@ -343,137 +337,283 @@ impl SamsungCompanion {
                 ),
             ),
             setting(
-                "Idle timeout, in minutes",
-                "Independent from the Windows screensaver.",
-                TextBox::new()
-                    .automation_name("Idle timeout in minutes")
-                    .width(CONTROL_WIDTH)
-                    .placeholder_text("15")
-                    .text(self.settings.protection.idle_minutes.to_string())
-                    .on_text_changed(ctx.callback(Message::IdleMinutesChanged)),
+                "Idle timeout",
+                "Minutes without input (1 to 480).",
+                stepper(
+                    ctx,
+                    "idle timeout in minutes",
+                    &self.idle_minutes_input,
+                    ctx.callback(Message::IdleMinutesChanged),
+                    Message::StepIdleMinutes(-1),
+                    Message::StepIdleMinutes(1),
+                ),
             ),
             setting(
-                "Ignore full-screen applications",
+                "Ignore fullscreen apps",
                 "While any app is fullscreen or presenting.",
                 switch(
-                    "Ignore full-screen applications",
+                    "Ignore fullscreen apps",
                     self.settings.protection.ignore_fullscreen,
                     ctx.callback(Message::IgnoreFullscreenChanged),
                 ),
             ),
             setting(
-                "Ignore a manually started screensaver",
-                "While a Windows .scr screensaver is running.",
+                "Ignore a running screensaver",
+                "While a Windows screensaver is running.",
                 switch(
-                    "Ignore a manually started screensaver",
+                    "Ignore a running screensaver",
                     self.settings.protection.ignore_manual_screensaver,
                     ctx.callback(Message::IgnoreManualScreensaverChanged),
                 ),
             ),
             setting(
                 "Ignore video playback",
-                "While an app holds a display-required power request.",
+                "While an app keeps the display on, as video players do.",
                 switch(
                     "Ignore video playback",
                     self.settings.protection.ignore_video_wake_lock,
                     ctx.callback(Message::IgnoreVideoWakeLockChanged),
                 ),
             ),
-        ];
-        items.push(columns(self.content_width(), 2, toggles));
+        ]);
 
-        let mut exceptions: Vec<View> = vec![section("Application exceptions")];
-        if self.settings.protection.exceptions.is_empty() {
-            exceptions.push(dim("No application exceptions."));
-        }
+        let mut exceptions = vec![
+            stack_spaced(
+                2.0,
+                vec![
+                    TextBlock::new()
+                        .text("Application exceptions")
+                        .font_size(16.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .into(),
+                    dim("Protection waits while one of these apps meets its condition."),
+                ],
+            ),
+        ];
         for (index, exception) in self.settings.protection.exceptions.iter().enumerate() {
-            let mut conditions = Vec::new();
-            if exception.while_foreground {
-                conditions.push("foreground");
-            }
-            if exception.while_fullscreen {
-                conditions.push("fullscreen");
-            }
-            if exception.while_display_lock {
-                conditions.push("requesting display lock");
-            }
-            let condition_text = if conditions.is_empty() {
-                "always while running".to_string()
-            } else {
-                conditions.join(", ")
-            };
-            exceptions.push(split_row(
-                stack_spaced(
-                    2.0,
-                    vec![
-                        strong(exception.friendly_name.clone()).into(),
-                        dim(format!("{} — {condition_text}", exception.binary)),
-                    ],
-                ),
-                button(ctx, Icon::Delete, "Remove", Message::RemoveException(index)),
-            ));
+            exceptions.push(self.exception_card(ctx, index, exception));
         }
-        exceptions.push(columns(
-            self.content_width() - 42.0,
-            2,
-            vec![
-                named(
-                    "Executable",
-                    text_field(
-                        "Executable name",
-                        "vlc.exe",
-                        &self.exception_binary_input,
-                        ctx.callback(Message::ExceptionBinaryChanged),
-                    ),
-                ),
-                named(
-                    "Friendly name",
-                    text_field(
-                        "Friendly name",
-                        "Optional",
-                        &self.exception_name_input,
-                        ctx.callback(Message::ExceptionNameChanged),
-                    ),
-                ),
-            ],
+        exceptions.push(add_card(
+            ctx,
+            "Add exception",
+            Message::OpenExceptionDialog(None),
         ));
-        let check = |label: &str, value: bool, changed: Callback<bool>| -> View {
-            CheckBox::new()
-                .automation_name(label)
-                .is_checked(value)
-                .on_is_checked_changed(changed)
-                .content(label)
+        let exceptions = stack(exceptions);
+
+        let body = if self.content_width() >= 700.0 {
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::STAR])
+                .column_spacing(16.0)
+                .children((
+                    Border::new()
+                        .grid_column(0)
+                        .vertical_alignment(VerticalAlignment::Top)
+                        .content(controls),
+                    Border::new()
+                        .grid_column(1)
+                        .vertical_alignment(VerticalAlignment::Top)
+                        .content(exceptions),
+                ))
+        } else {
+            stack(vec![controls, exceptions])
         };
-        exceptions.push(horizontal(
-            16.0,
-            vec![
-                check(
-                    "While running",
-                    self.exception_while_running,
-                    ctx.callback(Message::ExceptionWhileRunningChanged),
-                ),
-                check(
-                    "Foreground only",
-                    self.exception_while_foreground,
-                    ctx.callback(Message::ExceptionWhileForegroundChanged),
-                ),
-                check(
-                    "Fullscreen only",
-                    self.exception_while_fullscreen,
-                    ctx.callback(Message::ExceptionWhileFullscreenChanged),
-                ),
-                check(
-                    "Display-lock only",
-                    self.exception_while_display_lock,
-                    ctx.callback(Message::ExceptionWhileDisplayLockChanged),
-                ),
-            ],
-        ));
-        exceptions.push(button(ctx, Icon::Add, "Add exception", Message::AddException));
-        items.push(card(stack(exceptions)));
-        stack(items)
+        stack(vec![page_header("Protection", &self.status), body])
     }
 
+    /// One exception: its app, an on/off switch, and its conditions as quick
+    /// toggles.
+    fn exception_card(
+        &self,
+        ctx: &Ctx,
+        index: usize,
+        exception: &settings::ProcessException,
+    ) -> View {
+        let icon_button = |icon: Icon, label: String, msg: Message| -> View {
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .automation_name(label.clone())
+                .min_width(0.0)
+                .width(32.0)
+                .height(32.0)
+                .on_click(ctx.message(msg))
+                .content(padded(0.0, small_icon(icon)))
+                .tooltip(label)
+        };
+        let name = &exception.friendly_name;
+        let detail = if exception.path.is_empty() {
+            exception.binary.clone()
+        } else {
+            exception.path.clone()
+        };
+        let header = split_row(
+            horizontal(
+                12.0,
+                vec![
+                    sized_icon(Icon::File, 24.0),
+                    stack_spaced(
+                        0.0,
+                        vec![
+                            strong(name.clone()).max_lines(1).into(),
+                            middle_dim(detail.clone()).tooltip(detail),
+                        ],
+                    ),
+                ],
+            ),
+            horizontal(
+                4.0,
+                vec![
+                    icon_button(
+                        Icon::Tune,
+                        format!("Edit {name}"),
+                        Message::OpenExceptionDialog(Some(index)),
+                    ),
+                    icon_button(
+                        Icon::Delete,
+                        format!("Remove {name}"),
+                        Message::RemoveException(index),
+                    ),
+                    switch(
+                        &format!("Apply the {name} exception"),
+                        exception.enabled,
+                        ctx.callback(move |value| Message::ExceptionEnabled(index, value)),
+                    ),
+                ],
+            ),
+        );
+        let always = exception.while_running;
+        let chips = Condition::ALL
+            .iter()
+            .map(|condition| {
+                let condition = *condition;
+                let on = condition.get(exception);
+                Button::new()
+                    .style(accent_if(on))
+                    .automation_name(format!(
+                        "{}{}",
+                        condition.label(),
+                        if on { ", on" } else { "" }
+                    ))
+                    // "Running" already covers the others.
+                    .is_enabled(exception.enabled && (condition == Condition::Running || !always))
+                    .on_click(ctx.message(Message::ExceptionCondition(index, condition, !on)))
+                    .content(middle(condition.label()).font_size(13.0))
+                    .tooltip(condition.description())
+            })
+            .collect::<Vec<View>>();
+        card(stack(vec![
+            header,
+            stack_spaced(
+                6.0,
+                vec![
+                    middle_dim("Pause protection when the app is").into(),
+                    horizontal(6.0, chips),
+                ],
+            ),
+        ]))
+    }
+
+    fn exception_dialog(&self, ctx: &Ctx) -> View {
+        let form = &self.exception_form;
+        let selected = self
+            .running_apps
+            .iter()
+            .position(|(name, _)| name.eq_ignore_ascii_case(&form.binary));
+        let picker = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                ComboBox::new()
+                    .grid_column(0)
+                    .automation_name("Running app")
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .placeholder_text(if self.running_apps.is_empty() {
+                        "Looking for open apps…"
+                    } else {
+                        "Choose an open app"
+                    })
+                    .items_source(
+                        self.running_apps
+                            .iter()
+                            .map(|(name, _)| name.clone())
+                            .collect::<Vec<_>>(),
+                    )
+                    .selected_index(selected)
+                    .on_selection_changed(ctx.callback(Message::RunningAppChosen)),
+                Border::new().grid_column(1).content(button(
+                    ctx,
+                    Icon::Folder,
+                    "Browse…",
+                    Message::BrowseExceptionExe,
+                )),
+            ));
+        let always = form.while_running;
+        let conditions = Condition::ALL
+            .iter()
+            .map(|condition| {
+                let condition = *condition;
+                CheckBox::new()
+                    .automation_name(condition.label())
+                    .is_checked(condition.get(form))
+                    .is_enabled(condition == Condition::Running || !always)
+                    .on_is_checked_changed(
+                        ctx.callback(move |value| Message::ExceptionConditionChanged(condition, value)),
+                    )
+                    .content(stack_spaced(
+                        0.0,
+                        vec![
+                            TextBlock::new().text(condition.label()).into(),
+                            middle_dim(condition.description()).font_size(12.0).into(),
+                        ],
+                    ))
+            })
+            .collect::<Vec<View>>();
+        let mut content = vec![
+            named("Application", picker),
+            named(
+                "Executable",
+                text_field(
+                    "Executable name",
+                    "vlc.exe  (* and ? match any text)",
+                    &form.binary,
+                    ctx.callback(Message::ExceptionBinaryChanged),
+                ),
+            ),
+        ];
+        if !form.path.is_empty() {
+            content.push(middle_dim(form.path.clone()).tooltip(form.path.clone()));
+        }
+        content.push(named(
+            "Name",
+            text_field(
+                "Exception name",
+                "Shown in the list",
+                &form.friendly_name,
+                ctx.callback(Message::ExceptionNameChanged),
+            ),
+        ));
+        content.push(named(
+            "Pause protection when the app is",
+            stack_spaced(4.0, conditions),
+        ));
+        let editing = matches!(self.exception_dialog, Some(Some(_)));
+        dialog(Dialog {
+            open: self.exception_dialog.is_some(),
+            title: if editing {
+                "Edit exception"
+            } else {
+                "Add exception"
+            },
+            width: 460.0,
+            content: stack_spaced(12.0, content),
+            primary: Some((
+                if editing { Icon::Save } else { Icon::Add },
+                if editing { "Save" } else { "Add" },
+                !form.binary.trim().is_empty(),
+            )),
+            close: "Cancel",
+            closed: ctx.callback(Message::ExceptionDialogClosed),
+        })
+    }
     // -------------------------------------------------------- Automation
 
     fn automation_page(&self, ctx: &Ctx) -> View {
@@ -1040,6 +1180,7 @@ impl SamsungCompanion {
             }),
             self.export_dialog(ctx),
             self.import_dialog(ctx),
+            self.exception_dialog(ctx),
             View::component::<ColorPicker>(PickerInput {
                 color: self.color_pick,
                 closed: ctx.callback(Message::ColorPicked),
