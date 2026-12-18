@@ -1,0 +1,209 @@
+//! Persisted, non-secret configuration: devices, protection, automation
+//! rules, and application preferences. Pairing tokens live in
+//! `credentials.rs` instead, protected for the current Windows account.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Accent colors ordered by hue, same set as LTF MediaBox.
+pub const ACCENT_PRESETS: [(&str, &str); 12] = [
+    ("Red", "#EF4444"),
+    ("Orange", "#F97316"),
+    ("Amber", "#F59E0B"),
+    ("Lime", "#84CC16"),
+    ("Green", "#22C55E"),
+    ("Emerald", "#10B981"),
+    ("Teal", "#14B8A6"),
+    ("Cyan", "#06B6D4"),
+    ("Blue", "#3B82F6"),
+    ("Indigo", "#6366F1"),
+    ("Violet", "#8B5CF6"),
+    ("Pink", "#EC4899"),
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub mac: String,
+}
+
+/// One user-added exception to idle protection, matched against running
+/// processes. `binary` may use `*` and `?` wildcards.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProcessException {
+    pub binary: String,
+    pub friendly_name: String,
+    /// Suppresses idle protection unconditionally while the process runs.
+    pub while_running: bool,
+    pub while_foreground: bool,
+    pub while_fullscreen: bool,
+    pub while_display_lock: bool,
+}
+
+impl Default for ProcessException {
+    fn default() -> Self {
+        Self {
+            binary: String::new(),
+            friendly_name: String::new(),
+            while_running: true,
+            while_foreground: false,
+            while_fullscreen: false,
+            while_display_lock: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProtectionSettings {
+    pub enabled: bool,
+    pub idle_minutes: u32,
+    /// Suppress idle protection while any app is fullscreen/presenting.
+    pub ignore_fullscreen: bool,
+    /// Suppress idle protection while a `*.scr` screensaver process is running.
+    pub ignore_manual_screensaver: bool,
+    /// Suppress idle protection while a process holds a display-required
+    /// power request (for example a browser playing video).
+    pub ignore_video_wake_lock: bool,
+    pub exceptions: Vec<ProcessException>,
+}
+
+impl Default for ProtectionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            idle_minutes: 15,
+            ignore_fullscreen: true,
+            ignore_manual_screensaver: true,
+            ignore_video_wake_lock: true,
+            exceptions: Vec::new(),
+        }
+    }
+}
+
+/// A Windows lifecycle or session event that can trigger the TV to turn on
+/// or off. Stored by key, so new events can be added without breaking saved
+/// settings.
+pub const TURN_ON_EVENTS: [(&str, &str); 5] = [
+    ("startup", "Windows starts"),
+    ("login", "User logs in"),
+    ("resume", "PC resumes from sleep"),
+    ("unlock", "Session unlocks"),
+    ("activity", "User becomes active after idle"),
+];
+pub const TURN_OFF_EVENTS: [(&str, &str); 5] = [
+    ("shutdown", "Windows shuts down"),
+    ("reboot", "Windows restarts"),
+    ("lock", "Session locks"),
+    ("sleep", "PC goes to sleep"),
+    ("idle", "User becomes idle"),
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutomationSettings {
+    /// Keys of `TURN_ON_EVENTS` that are enabled. Starts empty: automation is
+    /// opt-in rather than assumed safe for an unverified device.
+    pub turn_on: std::collections::BTreeSet<String>,
+    /// Keys of `TURN_OFF_EVENTS` that are enabled.
+    pub turn_off: std::collections::BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub devices: Vec<Device>,
+    pub protection: ProtectionSettings,
+    pub automation: AutomationSettings,
+    pub start_with_windows: bool,
+    pub start_minimized: bool,
+    pub minimize_to_tray: bool,
+    pub close_to_tray: bool,
+    pub theme: String,
+    pub accent_color: String,
+    /// Looks for a new version on startup; never installs without asking
+    /// unless `auto_update` is also on.
+    pub check_updates: bool,
+    /// Installs a found update without asking, once the download finishes.
+    pub auto_update: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            devices: Vec::new(),
+            protection: ProtectionSettings::default(),
+            automation: AutomationSettings::default(),
+            start_with_windows: false,
+            start_minimized: false,
+            minimize_to_tray: false,
+            close_to_tray: false,
+            theme: "dark".into(),
+            accent_color: "#9AAEFF".into(),
+            check_updates: true,
+            auto_update: false,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn parse_accent(value: &str) -> Option<(u8, u8, u8)> {
+        let value = value.strip_prefix('#')?;
+        if value.len() != 6 || !value.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        Some((
+            u8::from_str_radix(&value[0..2], 16).ok()?,
+            u8::from_str_radix(&value[2..4], 16).ok()?,
+            u8::from_str_radix(&value[4..6], 16).ok()?,
+        ))
+    }
+    pub fn is_valid_theme(theme: &str) -> bool {
+        matches!(theme, "system" | "light" | "dark")
+    }
+}
+
+/// Settings and credentials are kept in AppData\Roaming\LTF\LTF Samsung Companion.
+pub fn config_path() -> Result<PathBuf, String> {
+    directories::ProjectDirs::from("", "LTF", "LTF Samsung Companion")
+        .and_then(|folders| {
+            folders
+                .config_dir()
+                .parent()
+                .map(|folder| folder.join("settings.json"))
+        })
+        .ok_or_else(|| "Cannot locate application settings".into())
+}
+
+pub fn load() -> Result<AppSettings, String> {
+    load_from(&config_path()?)
+}
+
+pub fn load_from(path: &std::path::Path) -> Result<AppSettings, String> {
+    if !path.exists() {
+        return Ok(AppSettings::default());
+    }
+    let contents = std::fs::read_to_string(path).map_err(|_| "Cannot read settings")?;
+    serde_json::from_str(&contents).map_err(|_| "Invalid settings file".into())
+}
+
+pub fn save(settings: &AppSettings) -> Result<(), String> {
+    save_to(&config_path()?, settings)
+}
+
+pub fn save_to(path: &std::path::Path, settings: &AppSettings) -> Result<(), String> {
+    std::fs::create_dir_all(path.parent().ok_or("Invalid settings path")?)
+        .map_err(|_| "Cannot create settings directory")?;
+    let data = serde_json::to_vec_pretty(settings).map_err(|_| "Cannot serialize settings")?;
+    atomicwrites::AtomicFile::new(path, atomicwrites::AllowOverwrite)
+        .write(|file| std::io::Write::write_all(file, &data))
+        .map_err(|_| "Cannot save settings".into())
+}
+
+/// A short, URL-safe, unique id for a newly added device.
+pub fn new_device_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
