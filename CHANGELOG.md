@@ -1,3 +1,7 @@
+## v1.8.6 - 2026-12-19
+- **Type:** patch
+- **Description:** New app icon (exe, title bar, taskbar); the protection method setting is now "Protection type" without a description.
+
 ## v1.8.5 - 2026-12-19
 - **Type:** patch
 - **Description:** Protection can darken the TV by turning its picture off (Samsung Picture Off) instead of the black overlay; input on the PC brings the picture back.

@@ -336,6 +336,32 @@ pub fn configure(close: bool, minimize: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The app's icon (resource 1 of the exe) in the title bar and taskbar.
+pub fn set_window_icon() {
+    let hwnd = main_window();
+    if hwnd.is_null() {
+        return;
+    }
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW,
+        SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
+    };
+    static SET: AtomicBool = AtomicBool::new(false);
+    if SET.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        for (kind, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+            let size = GetSystemMetrics(metric);
+            let icon = LoadImageW(module, 1 as _, IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+            if !icon.is_null() {
+                SendMessageW(hwnd, WM_SETICON, kind as WPARAM, icon as LPARAM);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

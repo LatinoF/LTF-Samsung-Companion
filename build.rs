@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=assets/app.ico");
     // Elevation is required for the video-wake-lock idle-protection check
     // (CallNtPowerInformation's GetPowerRequestList needs administrative
     // rights). See src/idle.rs.
@@ -16,6 +17,10 @@ fn main() {
   </trustInfo>
 </assembly>
 "#,
+        )
+        .set_icon_with_id(
+            &format!("{}/assets/app.ico", env!("CARGO_MANIFEST_DIR")).replace('\\', "/"),
+            "1",
         )
         .set("ProductName", "LTF Samsung Companion")
         .set("FileDescription", "LTF Samsung Companion")

@@ -2021,6 +2021,7 @@ impl Component for SamsungCompanion {
             }
             Message::InitializeTray => {
                 window_state::watch();
+                tray::set_window_icon();
                 tray::set_icon(&self.settings.tray_icon);
                 if !self.settings.close_to_tray && !self.settings.minimize_to_tray {
                     return;
