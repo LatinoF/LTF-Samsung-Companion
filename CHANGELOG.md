@@ -1,3 +1,7 @@
+## v1.9.12 - 2026-12-20
+- **Type:** patch
+- **Description:** Devices page: the title shows the number of TVs, "Devices (N)", with the Add TV button on the same line.
+
 ## v1.9.11 - 2026-12-20
 - **Type:** patch
 - **Description:** Every delete button asks for confirmation first: exceptions, presets, toggles and clearing the log, as removing a TV already did.

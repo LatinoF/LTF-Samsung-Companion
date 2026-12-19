@@ -409,7 +409,7 @@ impl SamsungCompanion {
     // ----------------------------------------------------------- Devices
 
     fn devices_page(&self, ctx: &Ctx) -> View {
-        let mut items = vec![page_header("Devices", &self.status)];
+        let count = self.settings.devices.len();
         let add = command(
             ctx,
             Icon::Add,
@@ -418,10 +418,11 @@ impl SamsungCompanion {
             true,
             Message::OpenDeviceDialog(None),
         );
+        let mut items = vec![page_header_with(&format!("Devices ({count})"), &self.status, add)];
         if self.settings.devices.is_empty() {
             items.push(card(
                 Grid::new()
-                    .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                    .columns([GridLength::Auto, GridLength::STAR])
                     .column_spacing(16.0)
                     .children((
                         cell(0, sized_icon(Icon::Tv, 32.0)),
@@ -435,17 +436,10 @@ impl SamsungCompanion {
                                 ],
                             ),
                         ),
-                        cell(2, add),
                     )),
             ));
             return stack(items);
         }
-        let count = self.settings.devices.len();
-        items.push(split_row(
-            middle_dim(if count == 1 { "1 TV".to_string() } else { format!("{count} TVs") })
-                .into(),
-            add,
-        ));
         for device in &self.settings.devices {
             items.push(self.device_card(ctx, device));
         }

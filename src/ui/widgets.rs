@@ -134,6 +134,21 @@ pub fn strong(text: impl Into<String>) -> TextBlock {
 
 /// Page title with the page's current activity on the same line. It always
 /// has the same shape, so inputs below it keep their focus.
+/// A page title with an action on its right, on the same line.
+pub fn page_header_with(title: &str, status: &str, action: View) -> View {
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto])
+        .column_spacing(20.0)
+        .children((
+            Border::new()
+                .grid_column(0)
+                .vertical_alignment(VerticalAlignment::Center)
+                .content(page_header(title, status)),
+            Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(action),
+        ))
+        .into()
+}
+
 pub fn page_header(title: &str, status: &str) -> View {
     Grid::new()
         .columns([GridLength::Auto, GridLength::STAR])
