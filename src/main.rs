@@ -91,6 +91,10 @@ fn report_panics() {
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--secure-overlay") {
+        service::run_secure_overlay();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--service") {
         service::run();
         return;

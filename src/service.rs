@@ -478,11 +478,13 @@ unsafe extern "system" fn service_main(_: u32, _: *mut windows_sys::core::PWSTR)
     report(SERVICE_RUNNING, ACCEPTED, 0);
     log(&format!("started (version {})", env!("CARGO_PKG_VERSION")));
     std::thread::spawn(boot_events);
+    let helper = std::thread::spawn(keep_overlay_helper);
     let mut stop = STOP.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     while !*stop {
         stop = STOP.1.wait(stop).unwrap_or_else(std::sync::PoisonError::into_inner);
     }
     drop(stop);
+    let _ = helper.join();
     log("stopped");
     report(SERVICE_STOPPED, 0, 0);
 }
@@ -594,6 +596,183 @@ unsafe extern "system" fn handler(
         _ => return ERROR_CALL_NOT_IMPLEMENTED,
     }
     NO_ERROR
+}
+// --------------------------------------- Protection on the secure desktop
+
+/// The lock and sign-in screens are on Windows' secure desktop, where the
+/// app's overlay cannot draw. While protection is on, the service keeps a
+/// helper (this exe, "--secure-overlay") running there, in the console
+/// session under the SYSTEM account, as screen readers do.
+fn keep_overlay_helper() {
+    struct Helper {
+        process: windows_sys::Win32::Foundation::HANDLE,
+        session: u32,
+    }
+    let stop = |helper: &mut Option<Helper>| {
+        if let Some(helper) = helper.take() {
+            unsafe {
+                windows_sys::Win32::System::Threading::TerminateProcess(helper.process, 0);
+                windows_sys::Win32::Foundation::CloseHandle(helper.process);
+            }
+        }
+    };
+    let mut helper: Option<Helper> = None;
+    let mut last_error = String::new();
+    loop {
+        let wanted = automation::published_protection().is_some();
+        let session = unsafe { windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId() };
+        let exited = helper.as_ref().is_some_and(|helper| unsafe {
+            windows_sys::Win32::System::Threading::WaitForSingleObject(helper.process, 0) == 0
+        });
+        if exited || !wanted || helper.as_ref().is_some_and(|helper| helper.session != session) {
+            stop(&mut helper);
+        }
+        if helper.is_none() && wanted && session != u32::MAX {
+            match launch_on_secure_desktop(session) {
+                Ok(process) => {
+                    helper = Some(Helper { process, session });
+                    last_error.clear();
+                }
+                Err(error) => {
+                    if error != last_error {
+                        log(&format!("cannot start the lock screen protection: {error}"));
+                    }
+                    last_error = error;
+                }
+            }
+        }
+        let stopped = STOP.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (stopped, _) = STOP
+            .1
+            .wait_timeout(stopped, Duration::from_secs(2))
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *stopped {
+            drop(stopped);
+            stop(&mut helper);
+            return;
+        }
+    }
+}
+
+/// Starts "--secure-overlay" in `session`, on its secure desktop, with this
+/// service's SYSTEM token.
+fn launch_on_secure_desktop(session: u32) -> Result<windows_sys::Win32::Foundation::HANDLE, String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId,
+        TOKEN_ALL_ACCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessAsUserW, GetCurrentProcess, OpenProcessToken, CREATE_NO_WINDOW,
+        PROCESS_INFORMATION, STARTUPINFOW,
+    };
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = wide(&format!("\"{}\" --secure-overlay", exe.display()));
+    let mut desktop = wide("winsta0\\Winlogon");
+    unsafe {
+        let mut own: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own) == 0 {
+            return Err(last_error("cannot read the service's token"));
+        }
+        let mut token: HANDLE = std::ptr::null_mut();
+        let duplicated = DuplicateTokenEx(
+            own,
+            TOKEN_ALL_ACCESS,
+            std::ptr::null(),
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut token,
+        );
+        CloseHandle(own);
+        if duplicated == 0 {
+            return Err(last_error("cannot copy the service's token"));
+        }
+        let result = (|| {
+            if SetTokenInformation(
+                token,
+                TokenSessionId,
+                (&session as *const u32).cast(),
+                size_of::<u32>() as u32,
+            ) == 0
+            {
+                return Err(last_error("cannot move the token to the session"));
+            }
+            let mut startup: STARTUPINFOW = std::mem::zeroed();
+            startup.cb = size_of::<STARTUPINFOW>() as u32;
+            startup.lpDesktop = desktop.as_mut_ptr();
+            let mut process: PROCESS_INFORMATION = std::mem::zeroed();
+            if CreateProcessAsUserW(
+                token,
+                std::ptr::null(),
+                command.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                CREATE_NO_WINDOW,
+                std::ptr::null(),
+                std::ptr::null(),
+                &startup,
+                &mut process,
+            ) == 0
+            {
+                return Err(last_error("cannot start the helper"));
+            }
+            CloseHandle(process.hThread);
+            Ok(process.hProcess)
+        })();
+        CloseHandle(token);
+        result
+    }
+}
+
+/// The helper on the secure desktop: the same black overlay as the app,
+/// after the same idle time, on the chosen screens. Input removes it.
+pub fn run_secure_overlay() {
+    std::panic::set_hook(Box::new(|info| log(&format!("lock screen protection error: {info}"))));
+    unsafe {
+        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+    let overlay = match crate::overlay::Overlay::start() {
+        Ok(overlay) => overlay,
+        Err(error) => {
+            log(&format!("lock screen protection cannot start: {error}"));
+            return;
+        }
+    };
+    let mut protection = automation::published_protection();
+    let mut covering = false;
+    let mut tick = 0u64;
+    loop {
+        tick += 1;
+        if tick.is_multiple_of(5) {
+            protection = automation::published_protection();
+        }
+        overlay.take_dismissed();
+        let cover = protection.as_ref().filter(|protection| {
+            crate::idle::last_input_idle() >= Duration::from_secs(u64::from(protection.idle_seconds))
+        });
+        match cover {
+            Some(protection) => {
+                let areas: Vec<[i32; 4]> = crate::idle::screens()
+                    .into_iter()
+                    .filter(|screen| protection.screens.is_empty() || protection.screens.contains(&screen.id))
+                    .map(|screen| screen.area)
+                    .collect();
+                overlay.cover(areas);
+                if !covering {
+                    covering = true;
+                    log("lock screen covered: PC idle");
+                }
+            }
+            None => {
+                overlay.hide();
+                covering = false;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 #[cfg(test)]
 mod tests {

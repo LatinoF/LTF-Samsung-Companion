@@ -9,7 +9,7 @@
 
 use crate::credentials::Credentials;
 use crate::session::SystemEvent;
-use crate::settings::{AutomationSettings, Device};
+use crate::settings::{AppSettings, Device};
 use serde::{Deserialize, Serialize};
 use crate::{ipcontrol, samsung, wol};
 use std::collections::BTreeSet;
@@ -22,6 +22,17 @@ struct Config {
     turn_on: BTreeSet<String>,
     turn_off: BTreeSet<String>,
     targets: Vec<Target>,
+    /// For the lock and sign-in screens; `None` when protection is off.
+    #[serde(default)]
+    protection: Option<LockProtection>,
+}
+
+/// What the overlay on the lock and sign-in screens needs.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct LockProtection {
+    pub idle_seconds: u32,
+    /// `idle::Screen::id` of the screens to cover; empty means all.
+    pub screens: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -37,8 +48,11 @@ fn config() -> &'static Mutex<Config> {
 }
 
 /// Keeps the automation in step with the settings and the pairings.
-pub fn configure(automation: &AutomationSettings, devices: &[Device], credentials: &Credentials) {
-    let targets = devices
+pub fn configure(settings: &AppSettings, credentials: &Credentials) {
+    let automation = &settings.automation;
+    let protection = &settings.protection;
+    let targets = settings
+        .devices
         .iter()
         .map(|device| Target {
             device: device.clone(),
@@ -51,6 +65,10 @@ pub fn configure(automation: &AutomationSettings, devices: &[Device], credential
             turn_on: automation.turn_on.clone(),
             turn_off: automation.turn_off.clone(),
             targets,
+            protection: protection.enabled.then(|| LockProtection {
+                idle_seconds: protection.idle_seconds(),
+                screens: protection.screens.clone(),
+            }),
         };
     }
     if crate::service::installed() {
@@ -75,6 +93,13 @@ pub fn publish() -> Result<(), String> {
     crate::service::prepare_folder()?;
     let data = crate::credentials::protect_for_machine(&data, true)?;
     std::fs::write(&path, data).map_err(|_| "Cannot hand the settings to the service".to_string())
+}
+
+/// In the service: the lock screen protection the app published, if on.
+pub fn published_protection() -> Option<LockProtection> {
+    let data = std::fs::read(crate::service::config_path()).ok()?;
+    let data = crate::credentials::protect_for_machine(&data, false).ok()?;
+    serde_json::from_slice::<Config>(&data).ok()?.protection
 }
 
 /// In the service: loads what the app published.

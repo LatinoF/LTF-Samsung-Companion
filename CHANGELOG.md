@@ -1,3 +1,8 @@
+## v1.8.0 - 2026-12-19
+- **Type:** minor
+- **Description:** Burn-in protection now also covers the lock and sign-in screens: the Windows service runs a helper on the secure desktop that shows the black overlay after the same idle time.
+- **Notes:** Needs the Windows service on; the Protection page says so when it is off. Not yet tested on a locked PC.
+
 ## v1.7.0 - 2026-12-18
 - **Type:** minor
 - **Description:** TV card gains collapsible Picture mode (mode, color tone, game mode, peak brightness, contrast enhancer, energy saving) and Picture adjustments (contrast, shadow detail, sharpness, color, tint) sections; Automation page explanation text removed.

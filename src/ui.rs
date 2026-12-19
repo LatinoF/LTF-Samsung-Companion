@@ -553,7 +553,7 @@ fn service_log_tail() -> (u64, Vec<String>) {
 
 impl SamsungCompanion {
     fn save_settings(&mut self) {
-        automation::configure(&self.settings.automation, &self.settings.devices, &self.credentials);
+        automation::configure(&self.settings, &self.credentials);
         if !self.settings_writable {
             self.status =
                 "Settings could not be loaded; the existing file was not overwritten.".into();
@@ -565,7 +565,7 @@ impl SamsungCompanion {
     }
 
     fn save_credentials(&mut self) {
-        automation::configure(&self.settings.automation, &self.settings.devices, &self.credentials);
+        automation::configure(&self.settings, &self.credentials);
         if let Err(error) = credentials::save(&self.credentials) {
             self.status = error;
         }
@@ -929,7 +929,7 @@ impl Component for SamsungCompanion {
         let automation_fired = Arc::new(Mutex::new(Vec::new()));
         let service_state = service::state();
         let (service_log_seen, service_lines) = service_log_tail();
-        automation::configure(&settings.automation, &settings.devices, &credentials);
+        automation::configure(&settings, &credentials);
         let sink = Arc::clone(&automation_fired);
         let session_listener =
             session::SessionListener::start(move |event| on_system_event(event, &sink)).ok();

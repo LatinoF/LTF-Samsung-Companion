@@ -708,7 +708,11 @@ impl SamsungCompanion {
             group_title("Protection"),
             setting(
                 "Protect when the PC is idle",
-                "",
+                if self.service_state == crate::service::State::Running {
+                    "Also covers the lock and sign-in screens."
+                } else {
+                    "The lock and sign-in screens are covered only while the Windows service is on (Automation page)."
+                },
                 switch(
                     "Protect when the PC is idle",
                     self.settings.protection.enabled,
