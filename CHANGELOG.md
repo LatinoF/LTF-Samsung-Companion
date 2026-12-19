@@ -1,3 +1,7 @@
+## v1.9.2 - 2026-12-19
+- **Type:** patch
+- **Description:** Presets moved into the Automations page (was Automation) with Toggles, Presets and Windows Events tabs; cards no longer show results or states, toggles have a Toggle button.
+
 ## v1.9.1 - 2026-12-19
 - **Type:** patch
 - **Description:** Keys to the TV's remote channel work again (its self-signed certificate was refused), fixing the Panel toggle and TV picture off protection; shortcuts accept a single key such as F24.

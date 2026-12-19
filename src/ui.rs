@@ -41,7 +41,6 @@ const DEFAULT_ACCENT: (u8, u8, u8) = (0x9A, 0xAE, 0xFF);
 enum Page {
     Dashboard,
     Devices,
-    Presets,
     Protection,
     Automation,
     Diagnostics,
@@ -51,18 +50,16 @@ enum Page {
 impl Page {
     /// All pages except Settings, which is a pinned pane-footer button instead
     /// of a menu item (same placement as LTF MediaBox).
-    const MENU: [Page; 6] = [
+    const MENU: [Page; 5] = [
         Page::Dashboard,
         Page::Devices,
-        Page::Presets,
         Page::Protection,
         Page::Automation,
         Page::Diagnostics,
     ];
-    const ALL: [Page; 7] = [
+    const ALL: [Page; 6] = [
         Page::Dashboard,
         Page::Devices,
-        Page::Presets,
         Page::Protection,
         Page::Automation,
         Page::Diagnostics,
@@ -73,9 +70,8 @@ impl Page {
         match self {
             Page::Dashboard => "Dashboard",
             Page::Devices => "Devices",
-            Page::Presets => "Presets",
             Page::Protection => "Protection",
-            Page::Automation => "Automation",
+            Page::Automation => "Automations",
             Page::Diagnostics => "Diagnostics",
             Page::Settings => "Settings",
         }
@@ -90,7 +86,6 @@ impl Page {
         match self {
             Page::Dashboard => Icon::List,
             Page::Devices => Icon::Tv,
-            Page::Presets => Icon::Star,
             Page::Protection => Icon::Shield,
             Page::Automation => Icon::Tune,
             Page::Diagnostics => Icon::Test,
@@ -255,7 +250,7 @@ pub enum Message {
 
     OpenPresetDialog(Option<usize>),
     PresetDialogClosed(ContentDialogResult),
-    PresetKindChosen(&'static str),
+    AutomationTabSelected(&'static str),
     PresetNameChanged(String),
     PresetDeviceChosen(Option<usize>),
     PresetToggleChosen(Option<usize>),
@@ -408,8 +403,8 @@ pub struct SamsungCompanion {
     pub(crate) panels: Arc<picture_off::Panels>,
     /// Presets running now.
     preset_busy: BTreeSet<String>,
-    /// Last result of each preset, by id.
-    preset_status: BTreeMap<String, String>,
+    /// Tab open on the Automations page.
+    automation_tab: &'static str,
 
     /// Session-only; not written to disk.
     log: Vec<String>,
@@ -590,7 +585,7 @@ fn start_page() -> Page {
         match page.as_str() {
             "devices" => return Page::Devices,
             "protection" => return Page::Protection,
-            "presets" => return Page::Presets,
+            "presets" | "toggles" => return Page::Automation,
             "automation" => return Page::Automation,
             "diagnostics" => return Page::Diagnostics,
             _ => {}
@@ -1030,7 +1025,7 @@ impl SamsungCompanion {
             return;
         };
         let Some(device) = self.device_by_id(&preset.device).cloned() else {
-            self.preset_status.insert(id, "Its TV was removed. Choose another one.".into());
+            self.push_log(format!("{}: its TV was removed. Choose another one.", preset.name));
             return;
         };
         if !self.preset_busy.insert(id) {
@@ -1274,7 +1269,12 @@ impl Component for SamsungCompanion {
             hotkeys_refused: Vec::new(),
             panels: Arc::default(),
             preset_busy: BTreeSet::new(),
-            preset_status: BTreeMap::new(),
+            // Debug previews can open a tab at start.
+            automation_tab: match std::env::var("LTF_START_PAGE").as_deref() {
+                Ok("presets") if cfg!(debug_assertions) => "Presets",
+                Ok("automation") if cfg!(debug_assertions) => "Windows Events",
+                _ => "Toggles",
+            },
             log: service_lines,
             overlay,
             picture_off: picture_off::PictureOff::new(),
@@ -1328,7 +1328,7 @@ impl Component for SamsungCompanion {
             Message::NavSelection(tag) => {
                 if let Some(page) = tag.as_deref().and_then(Page::from_tag) {
                     self.page = page;
-                    if matches!(page, Page::Devices | Page::Presets) {
+                    if page == Page::Devices {
                         self.refresh_devices(context);
                     }
                 }
@@ -1871,7 +1871,9 @@ impl Component for SamsungCompanion {
             }
 
             Message::OpenPresetDialog(index) => {
-                self.open_preset_dialog(index, None);
+                // A new one is of the kind of the open tab.
+                let kind = if self.automation_tab == "Toggles" { settings::TOGGLE } else { settings::PRESET };
+                self.open_preset_dialog(index, Some(kind));
                 self.read_preset_tv(false, context);
             }
             Message::PresetDialogClosed(result) => {
@@ -1903,7 +1905,7 @@ impl Component for SamsungCompanion {
                 self.save_settings();
                 self.sync_hotkeys();
             }
-            Message::PresetKindChosen(kind) => self.preset_form.kind = kind.to_string(),
+            Message::AutomationTabSelected(tab) => self.automation_tab = tab,
             Message::PresetNameChanged(value) => {
                 if value != self.preset_form.name {
                     self.preset_form.name = value;
@@ -1977,8 +1979,7 @@ impl Component for SamsungCompanion {
             }
             Message::RemovePreset(index) => {
                 if index < self.settings.presets.len() {
-                    let preset = self.settings.presets.remove(index);
-                    self.preset_status.remove(&preset.id);
+                    self.settings.presets.remove(index);
                     self.save_settings();
                     self.sync_hotkeys();
                 }
@@ -2008,7 +2009,6 @@ impl Component for SamsungCompanion {
                     Ok(text) | Err(text) => text,
                 };
                 self.push_log(format!("{name}: {text}"));
-                self.preset_status.insert(preset, text);
             }
             Message::HotkeyEvent(event) => {
                 match event {
@@ -2371,7 +2371,7 @@ impl Component for SamsungCompanion {
                     self.service_state = service::state();
                 }
                 // Every 10 seconds while the Devices page is open.
-                if matches!(self.page, Page::Devices | Page::Presets) && self.device_ticks >= 5 {
+                if self.page == Page::Devices && self.device_ticks >= 5 {
                     self.refresh_devices(context);
                 }
                 self.schedule_tick(context);

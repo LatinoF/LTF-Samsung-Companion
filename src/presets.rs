@@ -25,13 +25,6 @@ pub const TOGGLES: [(&str, &str); 4] = [
     ("energySavingSolution", "Energy saving"),
 ];
 
-pub fn toggle_label(key: &str) -> &'static str {
-    TOGGLES
-        .iter()
-        .find(|(known, _)| *known == key)
-        .map_or("Setting", |(_, label)| label)
-}
-
 /// Every setting a preset can change, in the order they are shown and set:
 /// power and input first, since the TV must be on and the picture mode
 /// depends on the input; the mode before the values that belong to it.
@@ -107,24 +100,6 @@ pub fn current(key: &str, state: Option<&ipcontrol::TvState>, picture: Option<&i
         INPUT => state.and_then(|state| state.input.clone()).map(Value::String),
         BACKLIGHT => state.and_then(|state| state.backlight).map(|value| json!(value)),
         _ => picture.and_then(|picture| picture.get(key)).cloned(),
-    }
-}
-
-/// Whether a toggle's setting is on now; nothing when not known.
-pub fn toggle_is_on(
-    key: &str,
-    state: Option<&ipcontrol::TvState>,
-    picture: Option<&ipcontrol::Picture>,
-    panel_off: bool,
-) -> Option<bool> {
-    match key {
-        POWER => state.and_then(|state| state.power_on),
-        PANEL => match state.and_then(|state| state.power_on) {
-            Some(true) => Some(!panel_off),
-            _ => None,
-        },
-        _ => current(key, state, picture)
-            .and_then(|value| value.as_str().map(|text| text != "Off")),
     }
 }
 
@@ -337,13 +312,4 @@ mod tests {
         assert_eq!(ipcontrol::backlight(&device.address, &token), Ok(backlight));
     }
 
-    #[test]
-    fn toggles_read_their_state() {
-        let mut picture = ipcontrol::Picture::new();
-        picture.insert("gameMode".into(), json!("Auto"));
-        assert_eq!(toggle_is_on("gameMode", None, Some(&picture), false), Some(true));
-        let state = ipcontrol::TvState { power_on: Some(true), ..Default::default() };
-        assert_eq!(toggle_is_on(PANEL, Some(&state), None, true), Some(false));
-        assert_eq!(toggle_is_on(PANEL, None, None, false), None);
-    }
 }

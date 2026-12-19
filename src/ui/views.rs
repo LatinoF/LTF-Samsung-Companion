@@ -11,6 +11,12 @@ const SETTINGS_TABS: [(&str, Icon, f64); 3] = [
     ("Customization", Icon::Palette, 89.0),
     ("Data", Icon::Database, 29.0),
 ];
+/// Name, symbol, and text width of the tabs in Automations.
+const AUTOMATION_TABS: [(&str, Icon, f64); 3] = [
+    ("Toggles", Icon::Refresh, 48.0),
+    ("Presets", Icon::Star, 48.0),
+    ("Windows Events", Icon::Window, 102.0),
+];
 /// Height of the accent and tray icon buttons.
 const SWATCH: f64 = 40.0;
 
@@ -26,7 +32,6 @@ impl SamsungCompanion {
         match self.page {
             Page::Dashboard => self.dashboard_page(),
             Page::Devices => self.devices_page(ctx),
-            Page::Presets => self.presets_page(ctx),
             Page::Protection => self.protection_page(ctx),
             Page::Automation => self.automation_page(ctx),
             Page::Diagnostics => self.diagnostics_page(ctx),
@@ -719,63 +724,35 @@ impl SamsungCompanion {
 
     // ----------------------------------------------------------- Presets
 
-    fn presets_page(&self, ctx: &Ctx) -> View {
-        let mut items = vec![page_header("Presets", &self.status)];
+    /// The toggles or the presets, as cards, with a card to add one.
+    fn shortcut_list(&self, ctx: &Ctx, kind: &str) -> View {
         if self.settings.devices.is_empty() {
-            items.push(card(dim("Add a TV on the Devices page first.")));
-            return stack(items);
+            return card(dim("Add a TV on the Devices page first."));
         }
-        let toggles = self.settings.presets.iter().filter(|preset| preset.kind == settings::TOGGLE).count();
-        let presets = self.settings.presets.len() - toggles;
-        let count = |number: usize, one: &str, many: &str| {
-            if number == 1 { format!("1 {one}") } else { format!("{number} {many}") }
-        };
-        items.push(
-            middle_dim(format!(
-                "{}, {}  ·  shortcuts work anywhere in Windows",
-                count(presets, "preset", "presets"),
-                count(toggles, "toggle", "toggles")
-            ))
-            .into(),
-        );
         let mut cards: Vec<View> = self
             .settings
             .presets
             .iter()
             .enumerate()
+            .filter(|(_, preset)| preset.kind == kind)
             .map(|(index, preset)| self.preset_card(ctx, index, preset))
             .collect();
-        cards.push(add_card(ctx, "Add preset", Message::OpenPresetDialog(None)));
-        items.push(if self.content_width() >= 700.0 { pairs(cards) } else { stack(cards) });
-        stack(items)
+        let add = if kind == settings::TOGGLE { "Add toggle" } else { "Add preset" };
+        cards.push(add_card(ctx, add, Message::OpenPresetDialog(None)));
+        if self.content_width() >= 700.0 { pairs(cards) } else { stack(cards) }
     }
 
-    /// One preset or toggle: its name and type, its TV and buttons, what it
-    /// changes or the state of its setting, then its shortcut and a button
-    /// that runs it.
+    /// One preset or toggle: its name, its TV and buttons, what a preset
+    /// changes, then its shortcut and a button that runs it.
     fn preset_card(&self, ctx: &Ctx, index: usize, preset: &settings::Preset) -> View {
         let toggle = preset.kind == settings::TOGGLE;
         let device = self.device_by_id(&preset.device);
         let name = &preset.name;
-        let tag = Border::new()
-            .padding(Thickness::new(7.0, 1.0, 7.0, 2.0))
-            .corner_radius(4.0)
-            .border_thickness(1.0)
-            .border_brush(if toggle { ThemeBrush::Accent } else { ThemeBrush::CardStroke })
-            .vertical_alignment(VerticalAlignment::Center)
-            .content(
-                middle(if toggle { "TOGGLE" } else { "PRESET" })
-                    .font_size(11.0)
-                    .font_weight(FontWeight::SEMI_BOLD),
-            );
         let header = Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
             .column_spacing(12.0)
             .children((
-                cell(
-                    0,
-                    horizontal(10.0, vec![strong(name.clone()).font_size(15.0).max_lines(1).into(), tag.into()]),
-                ),
+                cell(0, strong(name.clone()).font_size(15.0).max_lines(1)),
                 cell(
                     1,
                     horizontal(
@@ -799,37 +776,10 @@ impl SamsungCompanion {
                 ),
             ));
 
-        let id = &preset.device;
-        let state = self.tv_state.get(id);
-        let picture = self.picture.get(id);
-        let body: View = if toggle {
-            let panel_off = device.is_some_and(|device| self.panels.is_off(&device.address));
-            let on = presets::toggle_is_on(&preset.toggle, state, picture, panel_off);
-            let pill = Border::new()
-                .padding(Thickness::new(10.0, 2.0, 10.0, 3.0))
-                .corner_radius(4.0)
-                .border_thickness(1.0)
-                .border_brush(if on == Some(true) { ThemeBrush::Accent } else { ThemeBrush::CardStroke })
-                .background(if on == Some(true) { ThemeBrush::Accent } else { ThemeBrush::ControlFill })
-                .content(middle(match on {
-                    Some(true) => "On",
-                    Some(false) => "Off",
-                    None => "Unknown",
-                }).font_size(13.0));
-            horizontal(
-                8.0,
-                vec![
-                    middle_dim(format!("{} is", presets::toggle_label(&preset.toggle))).into(),
-                    pill.into(),
-                ],
-            )
-        } else {
-            let changes: Vec<String> = presets::preset_keys()
-                .into_iter()
-                .filter_map(|key| preset.values.get(key).map(|value| presets::describe(key, value)))
-                .collect();
-            dim(if changes.is_empty() { "Changes nothing".to_string() } else { changes.join("  ·  ") })
-        };
+        let changes: Vec<String> = presets::preset_keys()
+            .into_iter()
+            .filter_map(|key| preset.values.get(key).map(|value| presets::describe(key, value)))
+            .collect();
 
         let refused = self.hotkeys_refused.contains(&preset.id);
         let shortcut: View = match &preset.hotkey {
@@ -851,7 +801,7 @@ impl SamsungCompanion {
             if busy {
                 "Working…"
             } else if toggle {
-                "Switch"
+                "Toggle"
             } else {
                 "Apply"
             },
@@ -859,10 +809,11 @@ impl SamsungCompanion {
             !busy && device.is_some(),
             Message::RunPreset(preset.id.clone()),
         );
-        let mut rows = vec![header, body, split_row(shortcut, run)];
-        if let Some(text) = self.preset_status.get(&preset.id) {
-            rows.push(middle_dim(text.clone()).into());
+        let mut rows = vec![header];
+        if !toggle {
+            rows.push(dim(if changes.is_empty() { "Changes nothing".to_string() } else { changes.join("  ·  ") }));
         }
+        rows.push(split_row(shortcut, run));
         card(stack_spaced(14.0, rows))
     }
 
@@ -887,20 +838,6 @@ impl SamsungCompanion {
                 ))
                 .into()
         };
-        let kind = named(
-            "Type",
-            option_bar(
-                ctx,
-                "Type",
-                vec![
-                    ("Preset".to_string(), Message::PresetKindChosen(settings::PRESET)),
-                    ("Toggle".to_string(), Message::PresetKindChosen(settings::TOGGLE)),
-                ],
-                Some(usize::from(toggle)),
-                true,
-            ),
-        );
-
         // The keys, or what to do; Record listens for new ones.
         let keys: View = if self.recording {
             middle("Press the keys…  Esc cancels").font_size(13.0).into()
@@ -976,7 +913,7 @@ impl SamsungCompanion {
                 .on_selection_changed(ctx.callback(Message::PresetDeviceChosen)),
         );
 
-        let mut content = vec![kind, two(name, tv), shortcut];
+        let mut content = vec![two(name, tv), shortcut];
         if toggle {
             let setting = named(
                 "Setting",
@@ -1248,7 +1185,7 @@ impl SamsungCompanion {
                 if self.service_state == crate::service::State::Running {
                     "Also covers the lock and sign-in screens."
                 } else {
-                    "The lock and sign-in screens are covered only while the Windows service is on (Automation page)."
+                    "The lock and sign-in screens are covered only while the Windows service is on (Automations page)."
                 },
                 horizontal(
                     12.0,
@@ -1624,6 +1561,36 @@ impl SamsungCompanion {
     // -------------------------------------------------------- Automation
 
     fn automation_page(&self, ctx: &Ctx) -> View {
+        let tabs = AUTOMATION_TABS.map(|(id, icon, text)| Tab {
+            id,
+            label: id.into(),
+            name: id.into(),
+            icon,
+            text,
+        });
+        let tabs = tab_bar(
+            ctx,
+            &tabs,
+            self.automation_tab,
+            self.content_width(),
+            Message::AutomationTabSelected,
+            self.is_dark,
+            true,
+        );
+        let body = match self.automation_tab {
+            "Toggles" => self.shortcut_list(ctx, settings::TOGGLE),
+            "Presets" => self.shortcut_list(ctx, settings::PRESET),
+            _ => self.windows_events(ctx),
+        };
+        stack(vec![
+            page_header("Automations", &self.status),
+            tabs,
+            KeyedTab::wrap(self.automation_tab, body),
+        ])
+    }
+
+    /// TVs turned on and off by Windows events, and the service.
+    fn windows_events(&self, ctx: &Ctx) -> View {
         let event_toggle = |key: &'static str, label: &str, enabled: bool, off: bool| {
             setting(
                 label,
@@ -1681,7 +1648,6 @@ impl SamsungCompanion {
             ),
         );
         stack(vec![
-            page_header("Automation", &self.status),
             service,
             if one_column {
                 stack(vec![on, off])
