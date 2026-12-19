@@ -656,7 +656,7 @@ impl SamsungCompanion {
         // Levels get a little more room than the choices beside them.
         const LEVELS_SHARE: f64 = 1.2;
         let inner = self.content_width() - 40.0;
-        let levels_width = if wide { (inner - 16.0) * LEVELS_SHARE / (1.0 + LEVELS_SHARE) } else { inner };
+        let levels_width = if wide { (inner - CARD_GAP) * LEVELS_SHARE / (1.0 + LEVELS_SHARE) } else { inner };
         let fader_width = (levels_width - 34.0) / 6.0;
         let field = |name: &str, control: View| -> View {
             stack_spaced(6.0, vec![middle_dim(name).font_size(13.0).into(), control])
@@ -825,14 +825,14 @@ impl SamsungCompanion {
         let top = if wide {
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Star(LEVELS_SHARE)])
-                .column_spacing(16.0)
+                .column_spacing(CARD_GAP)
                 .children((
                     Border::new().grid_column(0).content(source),
                     Border::new().grid_column(1).content(levels),
                 ))
                 .into()
         } else {
-            stack_spaced(16.0, vec![source, levels])
+            stack_spaced(CARD_GAP, vec![source, levels])
         };
         let mut parts = vec![top, enhancements];
         if !on {
@@ -846,7 +846,7 @@ impl SamsungCompanion {
                 ],
             ));
         }
-        stack_spaced(16.0, parts)
+        stack_spaced(CARD_GAP, parts)
     }
     /// Add or change a TV: found on the network, or by its address.
     fn device_dialog(&self, ctx: &Ctx) -> View {

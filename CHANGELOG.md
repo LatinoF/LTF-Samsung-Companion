@@ -1,3 +1,7 @@
+## v1.9.10 - 2026-12-20
+- **Type:** patch
+- **Description:** The panels inside the TV card use the same spacing as every other card in the app.
+
 ## v1.9.9 - 2026-12-20
 - **Type:** patch
 - **Description:** Uniform padding: cards have the same padding on every side (16), the page content the same margin on every side (32), and the preset settings box 12 on every side.
