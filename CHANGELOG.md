@@ -1,3 +1,7 @@
+## v1.9.14 - 2026-12-20
+- **Type:** patch
+- **Description:** Automations: the TV name sits right after the name of the preset or toggle, in parentheses.
+
 ## v1.9.13 - 2026-12-20
 - **Type:** patch
 - **Description:** TV card: no divider line under the TV, and the space between the TV and the control panels is the same as between the panels.

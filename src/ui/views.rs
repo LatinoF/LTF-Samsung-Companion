@@ -1073,15 +1073,27 @@ impl SamsungCompanion {
             .columns([GridLength::STAR, GridLength::Auto])
             .column_spacing(12.0)
             .children((
-                cell(0, strong(name.clone()).font_size(15.0).max_lines(1)),
+                // The TV right after the name.
+                cell(
+                    0,
+                    horizontal(
+                        12.0,
+                        vec![
+                            strong(name.clone()).font_size(15.0).max_lines(1).into(),
+                            middle_dim(format!(
+                                "({})",
+                                device.map_or_else(|| "No TV".to_string(), |device| device.name.clone())
+                            ))
+                            .max_lines(1)
+                                .into(),
+                        ],
+                    ),
+                ),
                 cell(
                     1,
                     horizontal(
                         2.0,
                         vec![
-                            middle_dim(device.map_or_else(|| "No TV".to_string(), |device| device.name.clone()))
-                                .margin(Thickness::new(0.0, 0.0, 8.0, 0.0))
-                                .into(),
                             icon_button(ctx, Icon::Tune, format!("Edit {name}"), Message::OpenPresetDialog(Some(index))),
                             icon_button(ctx, Icon::Delete, format!("Remove {name}"), Message::AskRemove(Removal::Preset(index))),
                             Border::new()
