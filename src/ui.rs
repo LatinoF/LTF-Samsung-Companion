@@ -228,6 +228,8 @@ pub enum Message {
     IgnoreFullscreenChanged(bool),
     IgnoreManualScreensaverChanged(bool),
     IgnoreVideoWakeLockChanged(bool),
+    OpenScreensDialog,
+    ScreensDialogClosed,
     /// "overlay" or "picture_off".
     ProtectionDarkenChanged(&'static str),
     /// Protect a screen, by `idle::Screen::id`, or not.
@@ -357,6 +359,7 @@ pub struct SamsungCompanion {
     app_icons: BTreeMap<String, Option<Arc<[u8]>>>,
     /// Open while set; holds the index of the exception being changed.
     exception_dialog: Option<Option<usize>>,
+    screens_dialog_open: bool,
     /// The exception being written in the dialog.
     exception_form: settings::ProcessException,
     /// Apps with a window, offered in the dialog, as name and path.
@@ -1079,6 +1082,9 @@ impl Component for SamsungCompanion {
             overlay,
             picture_off: picture_off::PictureOff::new(),
             protecting: false,
+            // Debug previews can open it at start.
+            screens_dialog_open: cfg!(debug_assertions)
+                && std::env::var("LTF_OPEN_DIALOG").is_ok_and(|value| value == "screens"),
             previewing: false,
             user_idle: false,
             tick_pending: true,
@@ -1523,6 +1529,8 @@ impl Component for SamsungCompanion {
                 self.settings.protection.ignore_manual_screensaver = value;
                 self.save_settings();
             }
+            Message::OpenScreensDialog => self.screens_dialog_open = true,
+            Message::ScreensDialogClosed => self.screens_dialog_open = false,
             Message::ProtectionDarkenChanged(value) => {
                 self.settings.protection.darken = value.to_string();
                 self.save_settings();

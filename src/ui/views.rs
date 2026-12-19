@@ -802,7 +802,20 @@ impl SamsungCompanion {
             },
         ));
 
-        let controls = stack(vec![
+        // Screens open in their own dialog, from a button like the ones on
+        // the exceptions, next to the switch.
+        let screens_button: View = Button::new()
+            .style(ButtonStyle::Subtle)
+            .automation_name("Screens")
+            .min_width(0.0)
+            .width(32.0)
+            .height(32.0)
+            .vertical_alignment(VerticalAlignment::Center)
+            .on_click(ctx.message(Message::OpenScreensDialog))
+            .content(padded(0.0, small_icon(Icon::Tune)))
+            .tooltip("Screens")
+            .into();
+        let protection = stack(vec![
             group_title("Protection"),
             setting(
                 "Protect when the PC is idle",
@@ -811,10 +824,16 @@ impl SamsungCompanion {
                 } else {
                     "The lock and sign-in screens are covered only while the Windows service is on (Automation page)."
                 },
-                switch(
-                    "Protect when the PC is idle",
-                    self.settings.protection.enabled,
-                    ctx.callback(Message::ProtectionEnabledChanged),
+                horizontal(
+                    12.0,
+                    vec![
+                        screens_button,
+                        switch(
+                            "Protect when the PC is idle",
+                            self.settings.protection.enabled,
+                            ctx.callback(Message::ProtectionEnabledChanged),
+                        ),
+                    ],
                 ),
             ),
             setting(
@@ -844,7 +863,8 @@ impl SamsungCompanion {
                     Message::ProtectionDarkenChanged,
                 ),
             ),
-            self.screens_card(ctx),
+        ]);
+        let keep_on = stack(vec![
             group_title("Keep a screen on while"),
             setting(
                 "An app is fullscreen",
@@ -875,24 +895,35 @@ impl SamsungCompanion {
             ),
         ]);
 
-        let mut exceptions = vec![group_title("Exceptions")];
-        for (index, exception) in self.settings.protection.exceptions.iter().enumerate() {
-            exceptions.push(self.exception_card(ctx, index, exception));
-        }
-        exceptions.push(
+        // Exceptions under both columns, as one grid of two columns.
+        let mut items: Vec<View> = self
+            .settings
+            .protection
+            .exceptions
+            .iter()
+            .enumerate()
+            .map(|(index, exception)| self.exception_card(ctx, index, exception))
+            .collect();
+        items.push(
             Button::new()
                 .automation_name("Add exception")
                 .horizontal_alignment(HorizontalAlignment::Stretch)
+                .vertical_alignment(VerticalAlignment::Stretch)
                 .min_height(BAR_HEIGHT + 34.0)
                 .on_click(ctx.message(Message::OpenExceptionDialog(None)))
                 .content(horizontal(
                     10.0,
                     vec![sized_icon(Icon::Add, 18.0), middle("Add exception").into()],
-                )),
+                ))
+                .into(),
         );
-        let exceptions = stack(exceptions);
+        let wide = self.content_width() >= 700.0;
+        let exceptions = stack(vec![
+            group_title("Exceptions"),
+            if wide { pairs(items) } else { stack(items) },
+        ]);
 
-        let body = if self.content_width() >= 700.0 {
+        let top = if wide {
             Grid::new()
                 .columns([GridLength::STAR, GridLength::STAR])
                 .column_spacing(16.0)
@@ -900,55 +931,64 @@ impl SamsungCompanion {
                     Border::new()
                         .grid_column(0)
                         .vertical_alignment(VerticalAlignment::Top)
-                        .content(controls),
+                        .content(protection),
                     Border::new()
                         .grid_column(1)
                         .vertical_alignment(VerticalAlignment::Top)
-                        .content(exceptions),
+                        .content(keep_on),
                 ))
+                .into()
         } else {
-            stack(vec![controls, exceptions])
+            stack(vec![protection, keep_on])
         };
-        stack(vec![page_header("Protection", &self.status), status, body])
+        stack(vec![page_header("Protection", &self.status), status, top, exceptions])
     }
 
-    /// The screens, each with whether to protect it and what it does now.
-    fn screens_card(&self, ctx: &Ctx) -> View {
+    /// The screens, each with a switch to protect it and what it does now.
+    fn screens_dialog(&self, ctx: &Ctx) -> View {
         let state = &self.protection_state;
-        let mut rows: Vec<View> = vec![TextBlock::new().text("Screens").into()];
+        let mut rows: Vec<View> = Vec::new();
         for screen in &state.screens {
             let id = screen.screen.id.clone();
-            let detail = format!(
-                "{} × {}{}",
-                screen.screen.width(),
-                screen.screen.height(),
-                if screen.screen.primary { ", main screen" } else { "" }
-            );
             let now = if !screen.chosen {
                 "Not protected".to_string()
             } else if self.protecting && screen.cover {
-                "Black".to_string()
+                "Dark now".to_string()
             } else if let Some(reason) = &screen.paused {
                 format!("Stays on: {reason}")
             } else {
                 "Watching".to_string()
             };
-            rows.push(split_row(
-                CheckBox::new()
-                    .automation_name(format!("Protect {}", screen.screen.name))
-                    .is_checked(screen.chosen)
-                    .on_is_checked_changed(
-                        ctx.callback(move |value| Message::ProtectScreen(id.clone(), value)),
-                    )
-                    .content(screen.screen.name.clone())
-                    .tooltip(detail),
-                middle_dim(now.clone()).max_width(220.0).tooltip(now),
+            let detail = format!(
+                "{} × {}{}  ·  {now}",
+                screen.screen.width(),
+                screen.screen.height(),
+                if screen.screen.primary { ", main screen" } else { "" }
+            );
+            rows.push(setting_row(
+                stack_spaced(
+                    2.0,
+                    vec![TextBlock::new().text(screen.screen.name.clone()).into(), dim(detail)],
+                ),
+                switch(
+                    &format!("Protect {}", screen.screen.name),
+                    screen.chosen,
+                    ctx.callback(move |value| Message::ProtectScreen(id.clone(), value)),
+                ),
             ));
         }
         if let Some(error) = &state.video_error {
             rows.push(dim(format!("{error}; videos cannot keep a screen on.")));
         }
-        card(stack(rows))
+        dialog(Dialog {
+            open: self.screens_dialog_open,
+            title: "Screens",
+            width: 460.0,
+            content: stack(rows),
+            primary: None,
+            close: "Close",
+            closed: ctx.callback(|_: ContentDialogResult| Message::ScreensDialogClosed),
+        })
     }
 
     /// One exception: its app, an on/off switch, and its conditions as quick
@@ -1762,6 +1802,7 @@ impl SamsungCompanion {
             self.export_dialog(ctx),
             self.import_dialog(ctx),
             self.exception_dialog(ctx),
+            self.screens_dialog(ctx),
             self.device_dialog(ctx),
             self.remove_device_dialog(ctx),
             View::component::<ColorPicker>(PickerInput {
@@ -1829,4 +1870,26 @@ fn fader_label(name: &str, width: f64) -> View {
             )
         }))
         .into()
+}
+
+/// Items in a grid of two equally wide columns, row by row.
+fn pairs(items: Vec<View>) -> View {
+    let mut rows = Vec::new();
+    let mut items = items.into_iter().peekable();
+    while items.peek().is_some() {
+        let cells: Vec<KeyedView> = items
+            .by_ref()
+            .take(2)
+            .enumerate()
+            .map(|(index, item)| KeyedView::new(index as u64, Border::new().grid_column(index as i32).content(item)))
+            .collect();
+        rows.push(
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::STAR])
+                .column_spacing(16.0)
+                .keyed_children(cells)
+                .into(),
+        );
+    }
+    stack(rows)
 }

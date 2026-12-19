@@ -1,3 +1,7 @@
+## v1.8.7 - 2026-12-19
+- **Type:** patch
+- **Description:** Protection page reorganized: Protection and "Keep a screen on while" side by side, Exceptions below as a two-column grid, screens moved to a dialog opened from a button next to the protection switch.
+
 ## v1.8.6 - 2026-12-19
 - **Type:** patch
 - **Description:** New app icon (exe, title bar, taskbar); the protection method setting is now "Protection type" without a description.
