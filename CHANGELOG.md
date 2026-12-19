@@ -1,3 +1,7 @@
+## v1.9.7 - 2026-12-20
+- **Type:** patch
+- **Description:** Dashboard redesigned: the TV with Brightness, Game mode, Peak brightness, Contrast enhancer and Energy saving on the left; protection switch with what keeps the TV on, Start now, and the presets in a scrolling list on the right, both columns ending on the same line.
+
 ## v1.9.6 - 2026-12-19
 - **Type:** patch
 - **Description:** Diagnostics idle check shows only the current settings at work: idle time against the limit, each running exception with its chosen conditions and effect, the general rules that are on, and each protected screen's outcome.

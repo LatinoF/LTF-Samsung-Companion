@@ -1292,7 +1292,7 @@ impl Component for SamsungCompanion {
             Message::NavSelection(tag) => {
                 if let Some(page) = tag.as_deref().and_then(Page::from_tag) {
                     self.page = page;
-                    if page == Page::Devices {
+                    if matches!(page, Page::Devices | Page::Dashboard) {
                         self.refresh_devices(context);
                     }
                 }
@@ -2334,8 +2334,8 @@ impl Component for SamsungCompanion {
                 if self.device_ticks.is_multiple_of(5) && !self.service_busy {
                     self.service_state = service::state();
                 }
-                // Every 10 seconds while the Devices page is open.
-                if self.page == Page::Devices && self.device_ticks >= 5 {
+                // Every 10 seconds while a page with the TVs is open.
+                if matches!(self.page, Page::Devices | Page::Dashboard) && self.device_ticks >= 5 {
                     self.refresh_devices(context);
                 }
                 self.schedule_tick(context);

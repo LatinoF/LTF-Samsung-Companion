@@ -30,7 +30,7 @@ impl SamsungCompanion {
 
     pub(super) fn page_view(&self, ctx: &Ctx) -> View {
         match self.page {
-            Page::Dashboard => self.dashboard_page(),
+            Page::Dashboard => self.dashboard_page(ctx),
             Page::Devices => self.devices_page(ctx),
             Page::Protection => self.protection_page(ctx),
             Page::Automation => self.automation_page(ctx),
@@ -41,78 +41,370 @@ impl SamsungCompanion {
 
     // --------------------------------------------------------- Dashboard
 
-    fn dashboard_page(&self) -> View {
-        let device_count = self.settings.devices.len();
-        let paired_count = self
-            .settings
-            .devices
-            .iter()
-            .filter(|device| self.credentials.ip_tokens.contains_key(&device.id))
-            .count();
-        let summary = |icon: Icon, title: &str, text: String| {
-            card(stack(vec![
-                horizontal(
-                    10.0,
-                    vec![
-                        sized_icon(icon, 20.0),
-                        strong(title)
-                            .font_size(16.0)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .into(),
-                    ],
-                ),
-                dim(text),
-            ]))
-        };
-        let mut items = vec![
-            page_header("Dashboard", &self.status),
-            columns(
-                self.content_width(),
-                3,
-                vec![
-                    summary(
-                        Icon::Tv,
-                        "Managed TVs",
-                        format!("{device_count} configured, {paired_count} paired."),
-                    ),
-                    summary(
-                        Icon::Shield,
-                        "Protection",
-                        if self.settings.protection.enabled {
-                            format!(
-                                "Enabled. Idle time: {}. Currently {}.",
-                                duration_text(self.settings.protection.idle_seconds()),
-                                if self.protecting {
-                                    "engaged"
-                                } else {
-                                    "not engaged"
-                                }
-                            )
-                        } else {
-                            "Disabled. The TV is not protected from an idle PC.".into()
-                        },
-                    ),
-                    summary(
-                        Icon::Tune,
-                        "Automation",
-                        format!(
-                            "{} turn-on rule(s) and {} turn-off rule(s) enabled.",
-                            self.settings.automation.turn_on.len(),
-                            self.settings.automation.turn_off.len()
-                        ),
-                    ),
-                ],
-            ),
-        ];
+    fn dashboard_page(&self, ctx: &Ctx) -> View {
+        let mut items = vec![page_header("Dashboard", &self.status)];
         if !self.settings_writable {
             items.push(card(stack(vec![
                 strong("Settings are not writable").into(),
                 dim("Changes made in this session will not be saved to disk."),
             ])));
         }
+
+        // Left: the TVs, with only the controls used most.
+        let mut tvs = vec![Border::new().height(24.0).content(group_title("TV")).into()];
+        if self.settings.devices.is_empty() {
+            tvs.push(card(stack_spaced(
+                12.0,
+                vec![
+                    strong("No TVs yet").into(),
+                    dim("Add the Samsung TV you use as a monitor."),
+                    command(ctx, Icon::Add, "Add TV", Some(ButtonStyle::Accent), true, Message::OpenDeviceDialog(None)),
+                ],
+            )));
+        }
+        let wide = self.content_width() >= 1000.0;
+        // One TV fills its column, so both columns end at the same line.
+        let fill = wide && self.settings.devices.len() == 1;
+        for device in &self.settings.devices {
+            tvs.push(self.dashboard_tv(ctx, device, fill));
+        }
+
+        // Fixed heights on the right, so the list shows whole presets only
+        // and both columns end on the same line.
+        const TITLE: f64 = 24.0;
+        const GAP: f64 = 10.0;
+        const ROW: f64 = 76.0;
+        const PRESET: f64 = 66.0;
+        const PRESET_GAP: f64 = 8.0;
+        let title = |text: &str| -> View { Border::new().height(TITLE).content(group_title(text)).into() };
+
+        // Right, on top: two rows as on the Protection page, one control
+        // each: the switch with what keeps the TV on, then the start.
+        let row = |name: &str, description: String, control: View| -> View {
+            Border::new()
+                .height(ROW)
+                .content(card(split_row(
+                    stack_spaced(
+                        2.0,
+                        vec![
+                            TextBlock::new().text(name).max_lines(1).into(),
+                            middle_dim(description)
+                                .max_lines(1)
+                                .text_trimming(TextTrimming::CharacterEllipsis)
+                                .into(),
+                        ],
+                    ),
+                    control,
+                )))
+                .into()
+        };
+        let protection = stack_spaced(
+            GAP,
+            vec![
+                row(
+                    "Protect when the PC is idle",
+                    self.dashboard_protection_status(),
+                    switch(
+                        "Protect when the PC is idle",
+                        self.settings.protection.enabled,
+                        ctx.callback(Message::ProtectionEnabledChanged),
+                    ),
+                ),
+                if self.previewing || self.protecting {
+                    row(
+                        "The screens are black",
+                        "Any mouse movement or key press ends it.".into(),
+                        command(ctx, Icon::Pause, "Stop", None, self.previewing, Message::PreviewProtection(false)),
+                    )
+                } else {
+                    row(
+                        "Turn the screens black now",
+                        "Until the mouse moves or a key is pressed.".into(),
+                        command(ctx, Icon::Play, "Start now", None, true, Message::PreviewProtection(true)),
+                    )
+                },
+            ],
+        );
+
+        // Right, below: the presets, as many whole ones as fit; the rest scroll.
+        let fixed = TITLE + GAP + ROW + GAP + ROW + GAP + TITLE + GAP;
+        let shown = (((self.window_height - 104.0 - fixed + PRESET_GAP) / (PRESET + PRESET_GAP)).floor() as i32).max(3);
+        let list_height = f64::from(shown) * (PRESET + PRESET_GAP) - PRESET_GAP;
+        let presets: Vec<&settings::Preset> =
+            self.settings.presets.iter().filter(|preset| preset.kind == settings::PRESET).collect();
+        let list: View = if presets.is_empty() {
+            card(dim("No presets yet. Add them on the Automations page."))
+        } else {
+            stack_spaced(
+                PRESET_GAP,
+                presets
+                    .into_iter()
+                    .map(|preset| Border::new().height(PRESET).content(self.quick_preset(ctx, preset)).into())
+                    .collect(),
+            )
+        };
+        let list: View = ScrollViewer::new()
+            .height(list_height)
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+            .content(list)
+            .into();
+
+        if wide {
+            let right = stack_spaced(GAP, vec![title("Protection"), protection, title("Presets"), list]);
+            let left: View = if fill {
+                let mut tvs = tvs;
+                let tv = tvs.pop().unwrap_or_else(View::empty);
+                Grid::new()
+                    .rows([GridLength::Pixel(TITLE), GridLength::STAR])
+                    .row_spacing(GAP)
+                    .children((
+                        Border::new().grid_row(0).content(group_title("TV")),
+                        Border::new().grid_row(1).content(tv),
+                    ))
+                    .into()
+            } else {
+                stack(tvs)
+            };
+            items.push(
+                Grid::new()
+                    .height(fixed + list_height)
+                    .columns([GridLength::STAR, GridLength::STAR])
+                    .column_spacing(16.0)
+                    .children((
+                        Border::new()
+                            .grid_column(0)
+                            .vertical_alignment(if fill { VerticalAlignment::Stretch } else { VerticalAlignment::Top })
+                            .content(left),
+                        Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Top).content(right),
+                    ))
+                    .into(),
+            );
+        } else {
+            items.push(stack(tvs));
+            items.push(stack(vec![group_title("Protection"), protection]));
+            items.push(stack(vec![group_title("Presets"), list]));
+        }
         stack(items)
     }
 
+    /// In brief: whether protection is on, and what keeps each chosen screen on.
+    fn dashboard_protection_status(&self) -> String {
+        let state = &self.protection_state;
+        let chosen: Vec<&idle::ScreenState> = state.screens.iter().filter(|screen| screen.chosen).collect();
+        if self.previewing || self.protecting {
+            return "Protecting now.".into();
+        }
+        if !self.settings.protection.enabled {
+            return "Off: the screens stay on when the PC is idle.".into();
+        }
+        if chosen.is_empty() {
+            return "No screen chosen. Choose one on the Protection page.".into();
+        }
+        let remaining = state.timeout.saturating_sub(state.idle_for).as_secs();
+        chosen
+            .iter()
+            .map(|screen| match &screen.paused {
+                Some(reason) => format!("{} stays on: {reason}.", screen.screen.name),
+                None => format!(
+                    "Nothing keeps {} on. It turns black after {} without input ({}:{:02} left).",
+                    screen.screen.name,
+                    duration_text(self.settings.protection.idle_seconds()),
+                    remaining / 60,
+                    remaining % 60
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A TV on the Dashboard: its name and state, then Brightness, Game mode,
+    /// Peak brightness, Contrast enhancer and Energy saving.
+    /// With `fill`, the card takes all the height it gets and spreads the
+    /// controls evenly over it.
+    fn dashboard_tv(&self, ctx: &Ctx, device: &settings::Device, fill: bool) -> View {
+        let busy = self.device_busy.contains(&device.id);
+        let paired = self.credentials.ip_tokens.contains_key(&device.id);
+        let state = self.tv_state.get(&device.id).cloned().unwrap_or_default();
+        let known = self.tv_state.contains_key(&device.id);
+        let on = state.power_on == Some(true);
+        let standby = !state.offline && state.power_on == Some(false);
+        let (status, color) = if busy {
+            ("Working…", Color::rgb(0x60, 0xA5, 0xFA))
+        } else if !known {
+            ("Checking", Color::rgb(0x9C, 0xA3, 0xAF))
+        } else if state.offline {
+            ("Offline", Color::rgb(0x9C, 0xA3, 0xAF))
+        } else if on {
+            ("On", Color::rgb(0x22, 0xC5, 0x5E))
+        } else if standby {
+            ("Standby", Color::rgb(0xF5, 0x9E, 0x0B))
+        } else {
+            ("Unknown", Color::rgb(0x9C, 0xA3, 0xAF))
+        };
+        let header = horizontal(
+            10.0,
+            vec![
+                strong(device.name.clone()).font_size(16.0).max_lines(1).into(),
+                Border::new()
+                    .width(8.0)
+                    .height(8.0)
+                    .corner_radius(4.0)
+                    .background(Brush::Solid(color))
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .into(),
+                middle(status).font_size(13.0).into(),
+            ],
+        );
+        let body: View = if !paired {
+            dim("Not paired. Pair it on the Devices page.")
+        } else if state.offline {
+            dim("Not reachable. Turn it on from the Devices page.")
+        } else if !(on || standby) {
+            View::empty()
+        } else {
+            let field = |name: &str, control: View| -> View {
+                stack_spaced(6.0, vec![middle_dim(name).font_size(13.0).into(), control])
+            };
+            let backlight = self
+                .backlight_target
+                .get(&device.id)
+                .copied()
+                .or(state.backlight)
+                .map(i64::from);
+            let id = device.id.clone();
+            let brightness = field(
+                "Brightness",
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Pixel(36.0)])
+                    .column_spacing(8.0)
+                    .height(BAR_HEIGHT)
+                    .children((
+                        Border::new().grid_column(0).vertical_alignment(VerticalAlignment::Center).content(
+                            Slider::new()
+                                .minimum(0.0)
+                                .maximum(f64::from(ipcontrol::BACKLIGHT_MAX))
+                                .step_frequency(1.0)
+                                .value(backlight.unwrap_or(0) as f64)
+                                .is_enabled(on && backlight.is_some())
+                                .automation_name("Brightness")
+                                .on_value_changed(ctx.callback(move |value| Message::BacklightChanged(id.clone(), value))),
+                        ),
+                        Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(
+                            strong(backlight.filter(|_| on).map_or_else(|| "–".to_string(), |value| value.to_string()))
+                                .font_size(14.0)
+                                .horizontal_alignment(HorizontalAlignment::Right),
+                        ),
+                    ))
+                    .into(),
+            );
+            let [_, choices @ ..] = ipcontrol::PICTURE_OPTIONS;
+            let mut parts = vec![brightness];
+            parts.extend(choices.into_iter().map(|setting| self.picture_choice(ctx, device, setting, on)));
+            if !on {
+                parts.push(middle_dim("These settings can be changed while the TV is on.").font_size(13.0).into());
+            }
+            if fill {
+                let count = parts.len();
+                Grid::new()
+                    .rows(vec![GridLength::STAR; count])
+                    .keyed_children(
+                        parts
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, part)| {
+                                KeyedView::new(
+                                    index as u64,
+                                    Border::new()
+                                        .grid_row(index as i32)
+                                        .vertical_alignment(VerticalAlignment::Center)
+                                        .content(part),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                    .into()
+            } else {
+                stack_spaced(14.0, parts)
+            }
+        };
+        card(
+            Grid::new()
+                .rows([GridLength::Auto, if fill { GridLength::STAR } else { GridLength::Auto }])
+                .row_spacing(16.0)
+                .children((
+                    Border::new().grid_row(0).content(header),
+                    Border::new().grid_row(1).content(body),
+                ))
+                .into(),
+        )
+    }
+
+    /// A picture choice as a bar with all its values, as on the Devices page.
+    fn picture_choice(&self, ctx: &Ctx, device: &settings::Device, setting: ipcontrol::PictureSetting, on: bool) -> View {
+        let current = self
+            .picture
+            .get(&device.id)
+            .and_then(|picture| picture.get(setting.field))
+            .and_then(|value| value.as_str());
+        let options: Vec<(String, String)> = match setting.kind {
+            ipcontrol::PictureKind::Choice([]) => ipcontrol::picture_modes(current.unwrap_or_default()),
+            ipcontrol::PictureKind::Choice(values) => values
+                .iter()
+                .map(|(value, label)| ((*value).to_string(), (*label).to_string()))
+                .collect(),
+            ipcontrol::PictureKind::Level(..) => Vec::new(),
+        };
+        let selected = current.and_then(|current| options.iter().position(|(value, _)| value == current));
+        let items = options
+            .into_iter()
+            .enumerate()
+            .map(|(index, (_, label))| (label, Message::PictureChosen(device.id.clone(), setting.field, Some(index))))
+            .collect();
+        stack_spaced(
+            6.0,
+            vec![
+                middle_dim(setting.label).font_size(13.0).into(),
+                option_bar(ctx, setting.label, items, selected, on && current.is_some()),
+            ],
+        )
+    }
+    /// A preset on the Dashboard: its name, its shortcut, and the button
+    /// that applies it.
+    fn quick_preset(&self, ctx: &Ctx, preset: &settings::Preset) -> View {
+        let toggle = preset.kind == settings::TOGGLE;
+        let busy = self.preset_busy.contains(&preset.id);
+        let shortcut: View = match (&preset.hotkey, preset.enabled) {
+            (Some(hotkey), true) => key_caps(hotkeys::describe(hotkey)),
+            (Some(_), false) => middle_dim("Shortcut off").into(),
+            (None, _) => middle_dim("No shortcut").into(),
+        };
+        let run = command(
+            ctx,
+            if toggle { Icon::Refresh } else { Icon::Play },
+            if busy {
+                "Working…"
+            } else if toggle {
+                "Toggle"
+            } else {
+                "Apply"
+            },
+            None,
+            !busy && self.device_by_id(&preset.device).is_some(),
+            Message::RunPreset(preset.id.clone()),
+        );
+        // Names in a column of their own, so the shortcuts line up.
+        card(
+            Grid::new()
+                .columns([GridLength::Pixel(160.0), GridLength::STAR, GridLength::Auto])
+                .column_spacing(12.0)
+                .children((
+                    cell(0, strong(preset.name.clone()).max_lines(1)),
+                    cell(1, shortcut),
+                    cell(2, run),
+                )),
+        )
+    }
     // ----------------------------------------------------------- Devices
 
     fn devices_page(&self, ctx: &Ctx) -> View {
