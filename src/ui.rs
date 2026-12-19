@@ -204,8 +204,6 @@ pub enum Message {
     AutomationFired(Option<automation::Fired>),
     /// Install or remove the Windows service.
     ToggleService(bool),
-    /// Open or close a picture section of a TV's card (0 mode, 1 adjustments).
-    TogglePictureSection(String, u8),
     PictureRead(String, Result<ipcontrol::Picture, String>),
     /// A value picked in a picture list, by field.
     PictureChosen(String, &'static str, Option<usize>),
@@ -386,8 +384,6 @@ pub struct SamsungCompanion {
     pub(crate) service_state: service::State,
     /// Picture settings read from each TV.
     pub(crate) picture: BTreeMap<String, ipcontrol::Picture>,
-    /// Open picture sections: device id and section.
-    pub(crate) picture_open: BTreeSet<(String, u8)>,
     picture_reading: BTreeSet<String>,
     /// Slider values not yet confirmed by the TV.
     pub(crate) level_target: BTreeMap<(String, &'static str), i64>,
@@ -796,9 +792,8 @@ impl SamsungCompanion {
         self.device_ticks = 0;
         for device in self.settings.devices.clone() {
             self.start_device_action(&device, DeviceAction::ReadState, true, context);
-            let open = self.picture_open.iter().any(|(id, _)| *id == device.id);
             let on = self.tv_state.get(&device.id).is_some_and(|state| state.power_on == Some(true));
-            if open && on && self.level_sending.iter().all(|(id, _)| *id != device.id) {
+            if on && self.level_sending.iter().all(|(id, _)| *id != device.id) {
                 self.read_picture(&device.id, context);
             }
         }
@@ -1012,7 +1007,6 @@ impl Component for SamsungCompanion {
             automation_fired,
         service_state,
         picture: BTreeMap::new(),
-        picture_open: BTreeSet::new(),
         picture_reading: BTreeSet::new(),
         level_target: BTreeMap::new(),
         level_sending: BTreeSet::new(),
@@ -1188,13 +1182,6 @@ impl Component for SamsungCompanion {
                     self.start_device_action(&device, action, false, context);
                 }
             }
-            Message::TogglePictureSection(id, section) => {
-                let key = (id.clone(), section);
-                if !self.picture_open.remove(&key) {
-                    self.picture_open.insert(key);
-                    self.read_picture(&id, context);
-                }
-            }
             Message::PictureRead(id, result) => {
                 self.picture_reading.remove(&id);
                 match result {
@@ -1343,7 +1330,11 @@ impl Component for SamsungCompanion {
                     self.save_credentials();
                 }
                 if let Some(state) = state {
+                    let on = state.power_on == Some(true);
                     self.tv_state.insert(id.clone(), state);
+                    if on && !self.picture.contains_key(&id) {
+                        self.read_picture(&id, context);
+                    }
                 }
                 if quiet {
                     return;

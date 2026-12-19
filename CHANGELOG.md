@@ -1,3 +1,7 @@
+## v1.8.1 - 2026-12-19
+- **Type:** patch
+- **Description:** TV card controls reorganized into one card without collapsible sections: Display, Picture and Adjustments groups with uniform, always visible controls.
+
 ## v1.8.0 - 2026-12-19
 - **Type:** minor
 - **Description:** Burn-in protection now also covers the lock and sign-in screens: the Windows service runs a helper on the secure desktop that shows the black overlay after the same idle time.
