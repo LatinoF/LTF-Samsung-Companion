@@ -764,6 +764,94 @@ fn exception_pauses(exception: &ProcessException, snapshot: &Snapshot) -> Vec<Pa
         .collect()
 }
 
+/// The idle check in words, with the current settings: the idle time,
+/// each enabled exception whose app runs with its chosen conditions, the
+/// general rules that are on, and what happens to each chosen screen.
+pub fn explain(settings: &ProtectionSettings, snapshot: &Snapshot) -> String {
+    let yes_no = |value: bool| if value { "yes" } else { "no" };
+    let screen_name = |device: &str| {
+        snapshot
+            .screens
+            .iter()
+            .find(|screen| screen.device == device)
+            .map_or_else(|| device.to_string(), |screen| screen.name.clone())
+    };
+    let mut parts = vec![format!(
+        "No input for {}s of {}s",
+        snapshot.idle.as_secs(),
+        settings.idle_seconds()
+    )];
+    for exception in settings.exceptions.iter().filter(|exception| exception.enabled) {
+        let pattern = exception.binary.as_str();
+        if !snapshot.processes.iter().any(|name| matches_pattern(pattern, name)) {
+            continue;
+        }
+        let mut conditions = Vec::new();
+        if exception.while_foreground {
+            let front = front_windows(snapshot).iter().any(|window| matches_pattern(pattern, &window.process));
+            conditions.push(format!("in front {}", yes_no(front)));
+        }
+        if exception.while_fullscreen {
+            let fullscreen = snapshot
+                .windows
+                .iter()
+                .any(|window| window.fullscreen && matches_pattern(pattern, &window.process));
+            conditions.push(format!("fullscreen {}", yes_no(fullscreen)));
+        }
+        if exception.while_display_lock {
+            conditions.push(match &snapshot.requests {
+                Ok(requests) => format!(
+                    "video {}",
+                    yes_no(requests.iter().any(|request| matches_pattern(pattern, &request.process)))
+                ),
+                Err(_) => "video unknown".to_string(),
+            });
+        }
+        let kept: Vec<String> = exception_pauses(exception, snapshot)
+            .into_iter()
+            .map(|(place, _)| place.map_or_else(|| "every screen".to_string(), |device| screen_name(&device)))
+            .collect();
+        let effect = if kept.is_empty() { "keeps nothing on".to_string() } else { format!("keeps {} on", kept.join(", ")) };
+        parts.push(if conditions.is_empty() {
+            format!("{}: running, {effect}", exception.friendly_name)
+        } else {
+            format!("{}: {}, {effect}", exception.friendly_name, conditions.join(", "))
+        });
+    }
+    if settings.ignore_fullscreen {
+        let apps: Vec<String> = snapshot
+            .windows
+            .iter()
+            .filter(|window| window.fullscreen && !has_exception(settings, &window.process))
+            .map(|window| format!("{} on {}", window.process, screen_name(&window.screen)))
+            .collect();
+        parts.push(format!("Fullscreen apps: {}", if apps.is_empty() { "none".into() } else { apps.join(", ") }));
+    }
+    if settings.ignore_video_wake_lock {
+        parts.push(match &snapshot.requests {
+            Ok(requests) => {
+                let apps: Vec<&str> = requests
+                    .iter()
+                    .filter(|request| request.video && !has_exception(settings, &request.process))
+                    .map(|request| request.process.as_str())
+                    .collect();
+                format!("Playing video: {}", if apps.is_empty() { "none".into() } else { apps.join(", ") })
+            }
+            Err(error) => format!("Playing video: {error}"),
+        });
+    }
+    if settings.ignore_manual_screensaver {
+        parts.push(format!("Screensaver: {}", yes_no(snapshot.screensaver)));
+    }
+    for state in decide(settings, snapshot).screens.iter().filter(|state| state.chosen) {
+        parts.push(match &state.paused {
+            Some(reason) => format!("{} stays on: {reason}", state.screen.name),
+            None => format!("{} turns black when idle", state.screen.name),
+        });
+    }
+    parts.join(" · ")
+}
+
 /// Decide, screen by screen, which ones turn black now. Does not look at
 /// whether protection is on, so automation can use the same answer.
 pub fn decide(settings: &ProtectionSettings, snapshot: &Snapshot) -> Decision {
@@ -969,6 +1057,30 @@ mod tests {
         let decision = decide(&settings, &snapshot);
         assert!(decision.screens[0].cover);
         assert_eq!(decision.screens[1].paused.as_deref(), Some("Firefox is fullscreen and playing"));
+    }
+
+    #[test]
+    fn explains_the_exceptions_with_their_conditions() {
+        let mut settings = ProtectionSettings {
+            ignore_fullscreen: false,
+            ignore_video_wake_lock: false,
+            ignore_manual_screensaver: false,
+            idle_seconds: Some(60),
+            ..ProtectionSettings::default()
+        };
+        settings.exceptions.push(ProcessException {
+            binary: "firefox.exe".into(),
+            friendly_name: "Firefox".into(),
+            while_fullscreen: true,
+            while_display_lock: true,
+            ..ProcessException::default()
+        });
+        let text = explain(&settings, &sample());
+        assert_eq!(
+            text,
+            "No input for 3600s of 60s · Firefox: fullscreen no, video yes, keeps nothing on · \
+             tv turns black when idle · monitor turns black when idle"
+        );
     }
 
     #[test]

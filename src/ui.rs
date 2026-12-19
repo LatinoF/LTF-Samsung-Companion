@@ -522,48 +522,6 @@ fn load_icons(wanted: Vec<(String, String)>) -> Vec<(String, Option<Arc<[u8]>>)>
 }
 
 /// One line per kind of thing the idle check looks at.
-fn idle_details(snapshot: &idle::Snapshot) -> String {
-    let fullscreen: Vec<String> = snapshot
-        .windows
-        .iter()
-        .filter(|window| window.fullscreen)
-        .map(|window| format!("{} on {}", window.process, window.screen))
-        .collect();
-    let requests = match &snapshot.requests {
-        Ok(requests) if requests.is_empty() => "none".to_string(),
-        Ok(requests) => requests
-            .iter()
-            .map(|request| {
-                format!(
-                    "{}{}",
-                    request.process,
-                    if request.video { " (video)" } else { "" }
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-        Err(error) => error.clone(),
-    };
-    format!(
-        "No input for {}s · In front: {} · Fullscreen: {} · Asking Windows to keep the display on: {} · Screensaver: {}",
-        snapshot.idle.as_secs(),
-        {
-            let front: Vec<String> = idle::front_windows(snapshot)
-                .into_iter()
-                .map(|window| format!("{} on {}", window.process, window.screen))
-                .collect();
-            if front.is_empty() { "none".to_string() } else { front.join(", ") }
-        },
-        if fullscreen.is_empty() {
-            "none".to_string()
-        } else {
-            fullscreen.join(", ")
-        },
-        requests,
-        yes_no(snapshot.screensaver),
-    )
-}
-
 /// Readable name of an executable: its file name without the extension.
 fn friendly_name(binary: &str) -> String {
     let name = binary.rsplit(['\\', '/']).next().unwrap_or(binary);
@@ -577,9 +535,6 @@ fn friendly_name(binary: &str) -> String {
     })
 }
 
-fn yes_no(value: bool) -> &'static str {
-    if value { "yes" } else { "no" }
-}
 
 /// Debug builds can open on another page, for previews of the UI.
 fn start_page() -> Page {
@@ -717,7 +672,7 @@ impl SamsungCompanion {
     /// from a fresh system snapshot taken once per tick.
     fn run_idle_check(&mut self, context: &ComponentContext<Self>) {
         let snapshot = idle::snapshot();
-        self.idle_details = idle_details(&snapshot);
+        self.idle_details = idle::explain(&self.settings.protection, &snapshot);
         // Input removed the overlay by itself; the state follows it.
         for event in self.picture_off.take_events() {
             self.push_log(event);
@@ -743,19 +698,6 @@ impl SamsungCompanion {
             }
         }
         let decision = idle::decide(&self.settings.protection, &snapshot);
-        // What protection does with each chosen screen, after the exceptions.
-        let verdicts: Vec<String> = decision
-            .screens
-            .iter()
-            .filter(|state| state.chosen)
-            .map(|state| match &state.paused {
-                Some(reason) => format!("{} stays on: {reason}", state.screen.name),
-                None => format!("{} turns black when idle", state.screen.name),
-            })
-            .collect();
-        if !verdicts.is_empty() {
-            self.idle_details.push_str(&format!(" · Protection: {}", verdicts.join("; ")));
-        }
         let idle_now = !decision.covered().is_empty();
         self.protection_state = decision;
 

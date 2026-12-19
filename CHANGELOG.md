@@ -1,3 +1,7 @@
+## v1.9.6 - 2026-12-19
+- **Type:** patch
+- **Description:** Diagnostics idle check shows only the current settings at work: idle time against the limit, each running exception with its chosen conditions and effect, the general rules that are on, and each protected screen's outcome.
+
 ## v1.9.5 - 2026-12-19
 - **Type:** patch
 - **Description:** Diagnostics: the apps asking Windows to keep the display on are labelled as such, and the idle check shows what protection decides for each screen.
