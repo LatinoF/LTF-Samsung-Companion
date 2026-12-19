@@ -1,3 +1,7 @@
+## v1.8.2 - 2026-12-19
+- **Type:** patch
+- **Description:** TV card header redone (power switch, status on the line under the name, matching icon buttons) and sliders framed like the lists so every control cell looks the same.
+
 ## v1.8.1 - 2026-12-19
 - **Type:** patch
 - **Description:** TV card controls reorganized into one card without collapsible sections: Display, Picture and Adjustments groups with uniform, always visible controls.

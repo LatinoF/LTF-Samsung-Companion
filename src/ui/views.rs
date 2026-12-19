@@ -161,6 +161,8 @@ impl SamsungCompanion {
         let on = state.power_on == Some(true);
         let (status, color) = if busy && !paired {
             ("Pairing", Color::rgb(0x60, 0xA5, 0xFA))
+        } else if busy {
+            ("Working…", Color::rgb(0x60, 0xA5, 0xFA))
         } else if !known {
             ("Checking", Color::rgb(0x9C, 0xA3, 0xAF))
         } else if state.offline {
@@ -172,55 +174,55 @@ impl SamsungCompanion {
         } else {
             ("Unknown", Color::rgb(0x9C, 0xA3, 0xAF))
         };
-        let pill = Border::new()
-            .corner_radius(11.0)
-            .padding(Thickness::new(10.0, 3.0, 10.0, 4.0))
-            .background(Brush::Solid(Color::argb(0x2E, color.r, color.g, color.b)))
-            .vertical_alignment(VerticalAlignment::Center)
-            .content(horizontal(
-                6.0,
-                vec![
-                    Border::new()
-                        .width(8.0)
-                        .height(8.0)
-                        .corner_radius(4.0)
-                        .background(Brush::Solid(color))
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .into(),
-                    middle(status).font_size(13.0).into(),
-                ],
-            ));
+        // Status, model and address on one line under the name.
+        let status_line = horizontal(
+            8.0,
+            vec![
+                Border::new()
+                    .width(8.0)
+                    .height(8.0)
+                    .corner_radius(4.0)
+                    .background(Brush::Solid(color))
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .into(),
+                middle(status).font_size(13.0).into(),
+                middle_dim(
+                    [device.model.as_str(), device.address.as_str()]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .fold(String::new(), |line, part| line + "  ·  " + part),
+                )
+                .font_size(13.0)
+                .into(),
+            ],
+        );
         let icon_button = |icon: Icon, label: &str, msg: Message| -> View {
             Button::new()
                 .style(ButtonStyle::Subtle)
                 .automation_name(label)
                 .min_width(0.0)
-                .width(32.0)
-                .height(32.0)
+                .width(FIELD_HEIGHT)
+                .height(FIELD_HEIGHT)
                 .is_enabled(!busy)
                 .on_click(ctx.message(msg))
                 .content(padded(0.0, small_icon(icon)))
                 .tooltip(label)
         };
-        let power = command(
-            ctx,
-            if on { Icon::Dark } else { Icon::Light },
-            if busy && paired {
-                "Working…"
-            } else if on {
-                "Turn off"
-            } else {
-                "Turn on"
-            },
-            None,
-            !busy,
-            Message::TestDevice(device.id.clone(), DeviceAction::TogglePower),
-        );
-        let details = [device.model.as_str(), device.address.as_str(), device.mac.as_str()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("  ·  ");
+        // A switch shows the power state and changes it in one control.
+        let id = device.id.clone();
+        let power = ToggleSwitch::new()
+            .automation_name("Power")
+            .min_width(0.0)
+            .is_on(on)
+            .is_enabled(!busy && known)
+            .vertical_alignment(VerticalAlignment::Center)
+            .on_toggled(ctx.callback(move |value: bool| {
+                if value == on {
+                    Message::Nothing
+                } else {
+                    Message::TestDevice(id.clone(), DeviceAction::TogglePower)
+                }
+            }));
         let header = Grid::new()
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .column_spacing(14.0)
@@ -229,20 +231,16 @@ impl SamsungCompanion {
                 cell(
                     1,
                     stack_spaced(
-                        2.0,
-                        vec![
-                            strong(device.name.clone()).font_size(16.0).max_lines(1).into(),
-                            middle_dim(details).into(),
-                        ],
+                        3.0,
+                        vec![strong(device.name.clone()).font_size(16.0).max_lines(1).into(), status_line],
                     ),
                 ),
                 cell(
                     2,
                     horizontal(
-                        8.0,
+                        4.0,
                         vec![
-                            pill,
-                            power,
+                            power.into(),
                             icon_button(
                                 Icon::Tune,
                                 "Edit",
@@ -311,11 +309,18 @@ impl SamsungCompanion {
         let picture = self.picture.get(&device.id);
         let width = self.content_width() - 40.0;
         let slider_cell = |label: &str, min: i64, max: i64, value: Option<i64>, changed: Callback<f64>| -> View {
+            // Framed like the lists, so every cell has the same box.
             named(
                 label,
-                Grid::new()
+                Border::new()
                     .height(FIELD_HEIGHT)
-                    .columns([GridLength::STAR, GridLength::Pixel(30.0)])
+                    .background(ThemeBrush::ControlFill)
+                    .border_brush(ThemeBrush::ControlStroke)
+                    .border_thickness(1.0)
+                    .corner_radius(4.0)
+                    .padding(Thickness::new(12.0, 0.0, 10.0, 0.0))
+                    .content(Grid::new()
+                    .columns([GridLength::STAR, GridLength::Pixel(26.0)])
                     .column_spacing(10.0)
                     .children((
                         cell(
@@ -330,8 +335,12 @@ impl SamsungCompanion {
                                 .vertical_alignment(VerticalAlignment::Center)
                                 .on_value_changed(changed),
                         ),
-                        cell(1, middle(value.map_or_else(|| "–".to_string(), |value| value.to_string()))),
-                    )),
+                        cell(
+                            1,
+                            middle(value.map_or_else(|| "–".to_string(), |value| value.to_string()))
+                                .horizontal_alignment(HorizontalAlignment::Right),
+                        ),
+                    ))),
             )
         };
         let combo_cell = |label: &str,

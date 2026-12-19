@@ -165,6 +165,10 @@ pub enum ThemeBrush {
     SolidBackground,
     CardBackground,
     CardStroke,
+    /// Fill of text boxes and lists.
+    ControlFill,
+    /// Border of text boxes and lists.
+    ControlStroke,
     SystemCritical,
     SystemCriticalBackground,
 }
@@ -230,6 +234,8 @@ impl ThemeBrush {
             Self::SolidBackground => "SolidBackgroundFillColorBaseBrush",
             Self::CardBackground => "CardBackgroundFillColorDefaultBrush",
             Self::CardStroke => "CardStrokeColorDefaultBrush",
+            Self::ControlFill => "ControlFillColorDefaultBrush",
+            Self::ControlStroke => "ControlStrokeColorDefaultBrush",
             Self::SystemCritical => "SystemFillColorCriticalBrush",
             Self::SystemCriticalBackground => "SystemFillColorCriticalBackgroundBrush",
         }
