@@ -127,7 +127,7 @@ impl Condition {
 
     pub(crate) fn description(self) -> &'static str {
         match self {
-            Condition::Foreground => "The app is the active window.",
+            Condition::Foreground => "A window of the app is on top of its screen, even with the focus on another screen.",
             Condition::Fullscreen => "A window of the app covers its whole screen.",
             Condition::Video => "The app keeps the display on, as players do.",
         }
@@ -547,10 +547,13 @@ fn idle_details(snapshot: &idle::Snapshot) -> String {
     format!(
         "No input for {}s · In front: {} · Fullscreen: {} · Keeping the display on: {} · Screensaver: {}",
         snapshot.idle.as_secs(),
-        snapshot
-            .foreground
-            .as_ref()
-            .map_or("none".to_string(), |window| format!("{} on {}", window.process, window.screen)),
+        {
+            let front: Vec<String> = idle::front_windows(snapshot)
+                .into_iter()
+                .map(|window| format!("{} on {}", window.process, window.screen))
+                .collect();
+            if front.is_empty() { "none".to_string() } else { front.join(", ") }
+        },
         if fullscreen.is_empty() {
             "none".to_string()
         } else {

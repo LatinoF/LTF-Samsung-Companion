@@ -35,7 +35,7 @@ use windows_sys::Win32::UI::Shell::{
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+    EnumWindows, GWL_EXSTYLE, WS_EX_TOPMOST, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
     GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_TOOLWINDOW,
 };
 
@@ -88,6 +88,8 @@ pub struct AppWindow {
     pub screen: String,
     /// Covers its whole screen, as fullscreen video and games do.
     pub fullscreen: bool,
+    /// Always on top, such as a picture-in-picture player.
+    pub topmost: bool,
 }
 
 /// A process that keeps the display on.
@@ -103,6 +105,7 @@ pub struct DisplayRequest {
 pub struct Snapshot {
     pub idle: Duration,
     pub screens: Vec<Screen>,
+    /// From the top of the stack of windows down.
     pub windows: Vec<AppWindow>,
     pub foreground: Option<AppWindow>,
     /// Windows reports a fullscreen game or presentation.
@@ -354,6 +357,7 @@ unsafe fn describe(hwnd: HWND, names: &mut HashMap<u32, String>) -> Option<AppWi
             process: process_name(pid, names),
             screen,
             fullscreen,
+            topmost: (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST != 0,
         })
     }
 }
@@ -655,6 +659,32 @@ impl Decision {
 
 }
 
+/// The windows in front on each screen, whichever screen has the focus:
+/// the highest normal window there, and the always-on-top ones above it.
+pub fn front_windows(snapshot: &Snapshot) -> Vec<&AppWindow> {
+    let mut done: Vec<&str> = Vec::new();
+    let mut front = Vec::new();
+    for window in &snapshot.windows {
+        if done.contains(&window.screen.as_str()) {
+            continue;
+        }
+        front.push(window);
+        if !window.topmost {
+            done.push(&window.screen);
+        }
+    }
+    front
+}
+
+/// Whether an enabled exception is about this process: then only the
+/// exception decides whether it keeps a screen on.
+fn has_exception(settings: &ProtectionSettings, process: &str) -> bool {
+    settings
+        .exceptions
+        .iter()
+        .any(|exception| exception.enabled && matches_pattern(&exception.binary, process))
+}
+
 /// Where a reason to stay on applies: one screen, or all of them.
 type Pause = (Option<String>, String);
 
@@ -680,17 +710,22 @@ fn exception_pauses(exception: &ProcessException, snapshot: &Snapshot) -> Vec<Pa
             .iter()
             .filter(|window| matches_pattern(pattern, &window.process))
     };
-    let foreground = snapshot
-        .foreground
-        .as_ref()
-        .filter(|window| matches_pattern(pattern, &window.process));
-    let fullscreen = screens_of(windows().filter(|window| window.fullscreen));
+    let front = screens_of(
+        front_windows(snapshot)
+            .into_iter()
+            .filter(|window| matches_pattern(pattern, &window.process)),
+    );
+    let mut fullscreen = screens_of(windows().filter(|window| window.fullscreen));
+    // In front and fullscreen: on the same screen.
+    if exception.while_foreground {
+        fullscreen.retain(|screen| front.contains(screen));
+    }
     let playing = snapshot.requests.as_ref().is_ok_and(|requests| {
         requests
             .iter()
             .any(|request| matches_pattern(pattern, &request.process))
     });
-    if (exception.while_foreground && foreground.is_none())
+    if (exception.while_foreground && front.is_empty())
         || (exception.while_fullscreen && fullscreen.is_empty())
         || (exception.while_display_lock && !playing)
     {
@@ -713,8 +748,8 @@ fn exception_pauses(exception: &ProcessException, snapshot: &Snapshot) -> Vec<Pa
     };
     let screens = if exception.while_fullscreen {
         fullscreen
-    } else if let Some(window) = foreground {
-        vec![window.screen.clone()]
+    } else if exception.while_foreground {
+        front
     } else if exception.while_display_lock {
         screens_of(windows())
     } else {
@@ -737,7 +772,11 @@ pub fn decide(settings: &ProtectionSettings, snapshot: &Snapshot) -> Decision {
         pauses.push((None, "A screensaver is running".into()));
     }
     if settings.ignore_fullscreen {
-        for window in snapshot.windows.iter().filter(|window| window.fullscreen) {
+        for window in snapshot
+            .windows
+            .iter()
+            .filter(|window| window.fullscreen && !has_exception(settings, &window.process))
+        {
             pauses.push((
                 Some(window.screen.clone()),
                 format!("{} is fullscreen", window.process),
@@ -755,7 +794,10 @@ pub fn decide(settings: &ProtectionSettings, snapshot: &Snapshot) -> Decision {
     if settings.ignore_video_wake_lock
         && let Ok(requests) = &snapshot.requests
     {
-        for request in requests.iter().filter(|request| request.video) {
+        for request in requests
+            .iter()
+            .filter(|request| request.video && !has_exception(settings, &request.process))
+        {
             let windows = snapshot
                 .windows
                 .iter()
@@ -831,11 +873,20 @@ mod tests {
         Snapshot {
             idle: Duration::from_secs(3600),
             screens: vec![screen("tv"), screen("monitor")],
-            windows: vec![AppWindow {
-                process: "firefox.exe".into(),
-                screen: "monitor".into(),
-                fullscreen: false,
-            }],
+            windows: vec![
+                AppWindow {
+                    process: "code.exe".into(),
+                    screen: "monitor".into(),
+                    fullscreen: false,
+                    topmost: false,
+                },
+                AppWindow {
+                    process: "firefox.exe".into(),
+                    screen: "monitor".into(),
+                    fullscreen: false,
+                    topmost: false,
+                },
+            ],
             foreground: None,
             presentation: false,
             screensaver: false,
@@ -868,12 +919,50 @@ mod tests {
             while_display_lock: true,
             ..ProcessException::default()
         });
-        // Playing but not in front: no pause.
+        // Playing but under another window: no pause.
         assert!(decide(&settings, &sample()).screens.iter().all(|state| state.cover));
+        // On top of its screen, while the focus is on the other screen.
         let mut snapshot = sample();
+        snapshot.windows.swap(0, 1);
+        snapshot.windows.insert(
+            0,
+            AppWindow { process: "explorer.exe".into(), screen: "tv".into(), fullscreen: false, topmost: false },
+        );
         snapshot.foreground = Some(snapshot.windows[0].clone());
         let decision = decide(&settings, &snapshot);
         assert!(decision.screens[0].cover);
         assert!(!decision.screens[1].cover);
+    }
+
+    #[test]
+    fn an_exception_overrides_the_general_rules_for_its_app() {
+        let mut settings = ProtectionSettings::default();
+        assert!(settings.ignore_video_wake_lock);
+        settings.exceptions.push(ProcessException {
+            binary: "firefox.exe".into(),
+            friendly_name: "Firefox".into(),
+            while_fullscreen: true,
+            while_display_lock: true,
+            ..ProcessException::default()
+        });
+        // Playing a video in a window: the exception wants fullscreen too.
+        assert!(decide(&settings, &sample()).screens.iter().all(|state| state.cover));
+        let mut snapshot = sample();
+        snapshot.windows[1].fullscreen = true;
+        let decision = decide(&settings, &snapshot);
+        assert!(decision.screens[0].cover);
+        assert_eq!(decision.screens[1].paused.as_deref(), Some("Firefox is fullscreen and playing"));
+    }
+
+    #[test]
+    fn always_on_top_windows_do_not_hide_the_app_in_front() {
+        let mut snapshot = sample();
+        snapshot.windows.swap(0, 1);
+        snapshot.windows.insert(
+            0,
+            AppWindow { process: "pip.exe".into(), screen: "monitor".into(), fullscreen: false, topmost: true },
+        );
+        let front: Vec<&str> = front_windows(&snapshot).iter().map(|window| window.process.as_str()).collect();
+        assert_eq!(front, ["pip.exe", "firefox.exe"]);
     }
 }

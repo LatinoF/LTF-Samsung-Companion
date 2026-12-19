@@ -1,3 +1,7 @@
+## v1.9.3 - 2026-12-19
+- **Type:** patch
+- **Description:** An app with an exception follows only its exception, not the general fullscreen and video rules; "In front" means on top of its screen, even with the focus on another screen.
+
 ## v1.9.2 - 2026-12-19
 - **Type:** patch
 - **Description:** Presets moved into the Automations page (was Automation) with Toggles, Presets and Windows Events tabs; cards no longer show results or states, toggles have a Toggle button.
