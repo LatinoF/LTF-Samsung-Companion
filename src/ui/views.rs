@@ -816,7 +816,7 @@ impl SamsungCompanion {
             .tooltip("Screens")
             .into();
         let protection = stack(vec![
-            group_title("Protection"),
+            group_title("Settings"),
             setting(
                 "Protect when the PC is idle",
                 if self.service_state == crate::service::State::Running {

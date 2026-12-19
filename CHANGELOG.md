@@ -1,3 +1,7 @@
+## v1.8.10 - 2026-12-19
+- **Type:** patch
+- **Description:** Protection page: the settings group is titled Settings instead of a second Protection.
+
 ## v1.8.9 - 2026-12-19
 - **Type:** patch
 - **Description:** Protection page: columns as far apart as rows; Add exception is a card like the exceptions, with only its icon and label.
