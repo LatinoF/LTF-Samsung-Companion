@@ -1,3 +1,8 @@
+## v1.8.5 - 2026-12-19
+- **Type:** patch
+- **Description:** Protection can darken the TV by turning its picture off (Samsung Picture Off) instead of the black overlay; input on the PC brings the picture back.
+- **Notes:** New "Darken the TV with" setting; the overlay stays as fallback and for non-Samsung screens. Lock screen use through the service is not yet tested on real hardware.
+
 ## v1.8.4 - 2026-12-19
 - **Type:** patch
 - **Description:** TV card redesigned as a device panel: screen preview header with TV settings and Turn on/off buttons, option bars for choices, vertical sliders for picture levels, Remove moved into the TV settings dialog.

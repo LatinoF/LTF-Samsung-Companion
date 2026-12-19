@@ -829,6 +829,25 @@ impl SamsungCompanion {
                     Message::StepIdleSeconds(5),
                 ),
             ),
+            setting(
+                "Darken the TV with",
+                if self.settings.protection.darken == settings::DARKEN_PICTURE_OFF {
+                    "The TV turns its picture off and stays on; input on the PC brings it back. TVs that cannot get the overlay."
+                } else {
+                    "A black window covers the protected screens."
+                },
+                choice(
+                    ctx,
+                    "Darken the TV with",
+                    &[
+                        (settings::DARKEN_OVERLAY, "Black overlay"),
+                        (settings::DARKEN_PICTURE_OFF, "TV picture off"),
+                    ],
+                    &self.settings.protection.darken,
+                    true,
+                    Message::ProtectionDarkenChanged,
+                ),
+            ),
             self.screens_card(ctx),
             group_title("Keep a screen on while"),
             setting(

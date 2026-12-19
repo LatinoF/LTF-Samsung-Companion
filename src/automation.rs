@@ -33,6 +33,10 @@ pub struct LockProtection {
     pub idle_seconds: u32,
     /// `idle::Screen::id` of the screens to cover; empty means all.
     pub screens: Vec<String>,
+    /// TVs whose picture turns off instead of being covered, for Samsung
+    /// screens; empty for the overlay.
+    #[serde(default)]
+    pub picture_off: Vec<crate::picture_off::Target>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -68,6 +72,11 @@ pub fn configure(settings: &AppSettings, credentials: &Credentials) {
             protection: protection.enabled.then(|| LockProtection {
                 idle_seconds: protection.idle_seconds(),
                 screens: protection.screens.clone(),
+                picture_off: if protection.darken == crate::settings::DARKEN_PICTURE_OFF {
+                    crate::ui::picture_off_targets(settings, credentials)
+                } else {
+                    Vec::new()
+                },
             }),
         };
     }

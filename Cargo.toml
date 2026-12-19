@@ -1,6 +1,6 @@
 [package]
 name = "ltf-samsung-companion"
-version = "1.8.4"
+version = "1.8.5"
 edition = "2024"
 
 [[bin]]
@@ -29,6 +29,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_RemoteDesktop",
     "Win32_System_Services",
     "Win32_System_Shutdown",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",

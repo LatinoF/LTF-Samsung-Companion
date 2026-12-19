@@ -134,6 +134,11 @@ pub fn pair(address: &str) -> Result<String, String> {
         .ok_or_else(|| "The TV did not give an access token".to_string())
 }
 
+/// Presses a remote key by its IP Control name, such as `exit` or `menu`.
+pub fn remote_key(address: &str, token: &str, key: &str) -> Result<(), String> {
+    call(address, token, "remoteKeyControl", Some(("remoteKey", json!(key)))).map(|_| ())
+}
+
 /// Turns the TV on (from standby) or off (to standby).
 pub fn set_power(address: &str, token: &str, on: bool) -> Result<(), String> {
     let value = if on { "powerOn" } else { "powerOff" };

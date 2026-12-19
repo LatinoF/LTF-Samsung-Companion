@@ -1,6 +1,6 @@
 use crate::{
     automation, service,
-    backup, credentials, fonts, idle, ipcontrol, layout, overlay, samsung, session,
+    backup, credentials, fonts, idle, ipcontrol, layout, overlay, picture_off, samsung, session,
     settings::{self, AppSettings},
     startup, tray, update, window_state, wol,
 };
@@ -228,6 +228,8 @@ pub enum Message {
     IgnoreFullscreenChanged(bool),
     IgnoreManualScreensaverChanged(bool),
     IgnoreVideoWakeLockChanged(bool),
+    /// "overlay" or "picture_off".
+    ProtectionDarkenChanged(&'static str),
     /// Protect a screen, by `idle::Screen::id`, or not.
     ProtectScreen(String, bool),
     /// Opens the exception dialog, to add one or to change the one at an index.
@@ -364,6 +366,8 @@ pub struct SamsungCompanion {
     log: Vec<String>,
 
     overlay: Option<overlay::Overlay>,
+    /// Turns the TV picture off instead of covering its screen.
+    picture_off: picture_off::PictureOff,
     /// True while the idle timer has engaged protection.
     protecting: bool,
     /// True while the user is previewing protection manually.
@@ -538,6 +542,7 @@ fn start_page() -> Page {
             "devices" => return Page::Devices,
             "protection" => return Page::Protection,
             "automation" => return Page::Automation,
+            "diagnostics" => return Page::Diagnostics,
             _ => {}
         }
     }
@@ -589,6 +594,51 @@ impl SamsungCompanion {
         }
     }
 
+    /// TVs that can turn their picture off now: paired and not
+    /// known to be in standby.
+    fn picture_off_targets(&self) -> Vec<picture_off::Target> {
+        picture_off_targets(&self.settings, &self.credentials)
+            .into_iter()
+            .filter(|target| {
+                self.settings.devices.iter().all(|device| {
+                    device.address != target.address
+                        || self.tv_state.get(&device.id).and_then(|state| state.power_on) != Some(false)
+                })
+            })
+            .collect()
+    }
+
+    /// Darkens these screens: with "Turn off the TV picture", the picture of
+    /// the TVs for Samsung screens, and the overlay for the others and for
+    /// TVs that could not do it.
+    fn darken(&self, screens: Vec<idle::Screen>) {
+        // On the lock and sign-in screens the service's helper does it.
+        let here = picture_off::input_desktop().as_deref() == Some("Default")
+            || self.service_state != service::State::Running;
+        let targets = if self.settings.protection.darken == settings::DARKEN_PICTURE_OFF && here {
+            self.picture_off_targets()
+        } else {
+            Vec::new()
+        };
+        let (tvs, others): (Vec<idle::Screen>, Vec<idle::Screen>) = screens
+            .into_iter()
+            .partition(|screen| !targets.is_empty() && picture_off::is_samsung_screen(&screen.id));
+        if !tvs.is_empty() {
+            self.picture_off.engage(targets);
+        }
+        let mut areas: Vec<[i32; 4]> = others.iter().map(|screen| screen.area).collect();
+        if self.picture_off.failed() {
+            areas.extend(tvs.iter().map(|screen| screen.area));
+        }
+        if let Some(overlay) = &self.overlay {
+            if areas.is_empty() {
+                overlay.hide();
+            } else {
+                overlay.cover(areas);
+            }
+        }
+    }
+
     fn push_log(&mut self, text: String) {
         self.log.push(format!("{} — {text}", now_label()));
         if self.log.len() > 200 {
@@ -620,7 +670,16 @@ impl SamsungCompanion {
         let snapshot = idle::snapshot();
         self.idle_details = idle_details(&snapshot);
         // Input removed the overlay by itself; the state follows it.
-        if self.overlay.as_ref().is_some_and(overlay::Overlay::take_dismissed) {
+        for event in self.picture_off.take_events() {
+            self.push_log(event);
+        }
+        let by_overlay = self.overlay.as_ref().is_some_and(overlay::Overlay::take_dismissed);
+        if by_overlay | self.picture_off.take_dismissed() {
+            // Input on one ends the whole period.
+            if let Some(overlay) = &self.overlay {
+                overlay.hide();
+            }
+            self.picture_off.release();
             if std::mem::take(&mut self.previewing) {
                 self.push_log("Protection preview ended by user input".into());
             }
@@ -629,10 +688,9 @@ impl SamsungCompanion {
             }
         }
         let decision = idle::decide(&self.settings.protection, &snapshot);
-        let covered = decision.covered();
+        let idle_now = !decision.covered().is_empty();
         self.protection_state = decision;
 
-        let idle_now = !covered.is_empty();
         if idle_now && !self.user_idle {
             self.user_idle = true;
             self.fire_automation(false, "idle", "the PC became idle", context);
@@ -641,18 +699,26 @@ impl SamsungCompanion {
             self.fire_automation(true, "activity", "the PC became active again", context);
         }
 
-        if !self.previewing
-            && let Some(overlay) = &self.overlay
-        {
+        if !self.previewing {
             if self.settings.protection.enabled && idle_now {
                 // Also follows screens that start or stop playing meanwhile.
-                overlay.cover(covered);
+                let screens = self
+                    .protection_state
+                    .screens
+                    .iter()
+                    .filter(|state| state.cover)
+                    .map(|state| state.screen.clone())
+                    .collect();
+                self.darken(screens);
                 if !self.protecting {
                     self.protecting = true;
                     self.push_log("Protection engaged: PC idle".into());
                 }
             } else if self.protecting {
-                overlay.hide();
+                if let Some(overlay) = &self.overlay {
+                    overlay.hide();
+                }
+                self.picture_off.release();
                 self.protecting = false;
                 self.push_log("Protection disengaged".into());
             }
@@ -1011,6 +1077,7 @@ impl Component for SamsungCompanion {
             running_apps: Vec::new(),
             log: service_lines,
             overlay,
+            picture_off: picture_off::PictureOff::new(),
             protecting: false,
             previewing: false,
             user_idle: false,
@@ -1454,6 +1521,10 @@ impl Component for SamsungCompanion {
             }
             Message::IgnoreManualScreensaverChanged(value) => {
                 self.settings.protection.ignore_manual_screensaver = value;
+                self.save_settings();
+            }
+            Message::ProtectionDarkenChanged(value) => {
+                self.settings.protection.darken = value.to_string();
                 self.save_settings();
             }
             Message::IgnoreVideoWakeLockChanged(value) => {
@@ -1977,20 +2048,28 @@ impl Component for SamsungCompanion {
             }
             Message::PreviewProtection(start) => {
                 self.previewing = start;
-                if let Some(overlay) = &self.overlay {
-                    if start {
-                        let mut areas = self.protection_state.chosen();
-                        if areas.is_empty() {
-                            areas = idle::screens().into_iter().map(|screen| screen.area).collect();
-                        }
-                        overlay.cover(areas);
-                        self.push_log("Protection preview started".into());
-                    } else if !self.protecting {
-                        overlay.hide();
-                        self.push_log("Protection preview stopped".into());
-                    }
-                } else {
+                if self.overlay.is_none() {
                     self.status = "The protection overlay could not start".into();
+                }
+                if start {
+                    let mut screens: Vec<idle::Screen> = self
+                        .protection_state
+                        .screens
+                        .iter()
+                        .filter(|state| state.chosen)
+                        .map(|state| state.screen.clone())
+                        .collect();
+                    if screens.is_empty() {
+                        screens = idle::screens();
+                    }
+                    self.darken(screens);
+                    self.push_log("Protection preview started".into());
+                } else if !self.protecting {
+                    if let Some(overlay) = &self.overlay {
+                        overlay.hide();
+                    }
+                    self.picture_off.release();
+                    self.push_log("Protection preview stopped".into());
                 }
             }
         }
@@ -2329,4 +2408,22 @@ fn toggle_power(
         }
     }
     (outcome, state)
+}
+/// Every TV paired over IP Control, as a target for turning its picture off.
+pub fn picture_off_targets(
+    settings: &AppSettings,
+    credentials: &credentials::Credentials,
+) -> Vec<picture_off::Target> {
+    settings
+        .devices
+        .iter()
+        .filter_map(|device| {
+            Some(picture_off::Target {
+                name: device.name.clone(),
+                address: device.address.clone(),
+                ip_token: credentials.ip_tokens.get(&device.id)?.clone(),
+                key_token: credentials.tokens.get(&device.id).cloned(),
+            })
+        })
+        .collect()
 }

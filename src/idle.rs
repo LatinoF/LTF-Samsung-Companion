@@ -653,14 +653,6 @@ impl Decision {
             .collect()
     }
 
-    /// Areas of every chosen screen, for the preview.
-    pub fn chosen(&self) -> Vec<[i32; 4]> {
-        self.screens
-            .iter()
-            .filter(|state| state.chosen)
-            .map(|state| state.screen.area)
-            .collect()
-    }
 }
 
 /// Where a reason to stay on applies: one screen, or all of them.

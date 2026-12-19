@@ -84,7 +84,15 @@ pub struct ProtectionSettings {
     pub exceptions: Vec<ProcessException>,
     /// `idle::Screen::id` of the screens to protect; empty means all.
     pub screens: Vec<String>,
+    /// How a protected screen turns dark: `DARKEN_OVERLAY` or
+    /// `DARKEN_PICTURE_OFF`.
+    pub darken: String,
 }
+
+/// A black window over the screen.
+pub const DARKEN_OVERLAY: &str = "overlay";
+/// The TV's own Picture Off, for Samsung screens.
+pub const DARKEN_PICTURE_OFF: &str = "picture_off";
 
 /// Shortest and longest idle time, in seconds.
 pub const IDLE_SECONDS: std::ops::RangeInclusive<u32> = 5..=28_800;
@@ -109,6 +117,7 @@ impl Default for ProtectionSettings {
             ignore_video_wake_lock: true,
             exceptions: Vec::new(),
             screens: Vec::new(),
+            darken: DARKEN_OVERLAY.into(),
         }
     }
 }

@@ -741,6 +741,7 @@ pub fn run_secure_overlay() {
             return;
         }
     };
+    let picture = crate::picture_off::PictureOff::new();
     let mut protection = automation::published_protection();
     let mut covering = false;
     let mut tick = 0u64;
@@ -749,18 +750,40 @@ pub fn run_secure_overlay() {
         if tick.is_multiple_of(5) {
             protection = automation::published_protection();
         }
-        overlay.take_dismissed();
+        for event in picture.take_events() {
+            log(&format!("lock screen: {event}"));
+        }
+        if overlay.take_dismissed() | picture.take_dismissed() {
+            overlay.hide();
+            picture.release();
+        }
+        // The helper's desktop is drawn only while the lock or sign-in
+        // screen shows; the TV picture is left to the app otherwise.
+        let shown = crate::picture_off::input_desktop()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Winlogon"));
         let cover = protection.as_ref().filter(|protection| {
-            crate::idle::last_input_idle() >= Duration::from_secs(u64::from(protection.idle_seconds))
+            shown && crate::idle::last_input_idle() >= Duration::from_secs(u64::from(protection.idle_seconds))
         });
         match cover {
             Some(protection) => {
-                let areas: Vec<[i32; 4]> = crate::idle::screens()
+                let (tvs, others): (Vec<crate::idle::Screen>, Vec<crate::idle::Screen>) = crate::idle::screens()
                     .into_iter()
                     .filter(|screen| protection.screens.is_empty() || protection.screens.contains(&screen.id))
-                    .map(|screen| screen.area)
-                    .collect();
-                overlay.cover(areas);
+                    .partition(|screen| {
+                        !protection.picture_off.is_empty() && crate::picture_off::is_samsung_screen(&screen.id)
+                    });
+                if !tvs.is_empty() {
+                    picture.engage(protection.picture_off.clone());
+                }
+                let mut areas: Vec<[i32; 4]> = others.iter().map(|screen| screen.area).collect();
+                if picture.failed() {
+                    areas.extend(tvs.iter().map(|screen| screen.area));
+                }
+                if areas.is_empty() {
+                    overlay.hide();
+                } else {
+                    overlay.cover(areas);
+                }
                 if !covering {
                     covering = true;
                     log("lock screen covered: PC idle");
@@ -768,6 +791,7 @@ pub fn run_secure_overlay() {
             }
             None => {
                 overlay.hide();
+                picture.release();
                 covering = false;
             }
         }

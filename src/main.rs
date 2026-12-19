@@ -10,6 +10,7 @@ mod idle;
 mod ipcontrol;
 mod layout;
 mod overlay;
+mod picture_off;
 mod samsung;
 mod service;
 mod session;
