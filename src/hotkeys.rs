@@ -128,9 +128,9 @@ struct Recording {
 
 static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
 
-/// Listens for one key combination and returns it, or nothing when Esc is
-/// pressed or no keys come within `wait`. A combination needs Ctrl, Alt,
-/// Shift or Win, except the function keys. Blocks; run it in the background.
+/// Listens for one key, alone or with Ctrl, Alt, Shift or Win, and returns
+/// it, or nothing when Esc alone is pressed or no keys come within `wait`.
+/// Blocks; run it in the background.
 pub fn record(wait: Duration) -> Option<Hotkey> {
     unsafe {
         let thread = GetCurrentThreadId();
@@ -190,16 +190,13 @@ unsafe extern "system" fn listen(code: i32, wparam: usize, lparam: isize) -> isi
             state.modifiers &= !modifier;
         }
     } else if down {
-        let function = (u32::from(VK_F1)..=u32::from(VK_F24)).contains(&key);
-        if key == u32::from(VK_ESCAPE) && state.modifiers == 0 {
-            state.result = Some(None);
-        } else if state.modifiers != 0 || function {
-            state.result = Some(Some(Hotkey { modifiers: state.modifiers, key }));
-        }
-        if state.result.is_some() {
-            unsafe {
-                PostThreadMessageW(state.thread, RECORDED, 0, 0);
-            }
+        state.result = Some(if key == u32::from(VK_ESCAPE) && state.modifiers == 0 {
+            None
+        } else {
+            Some(Hotkey { modifiers: state.modifiers, key })
+        });
+        unsafe {
+            PostThreadMessageW(state.thread, RECORDED, 0, 0);
         }
     }
     // Swallowed: the keys only belong to the recording.
@@ -302,17 +299,43 @@ mod tests {
         }
     }
 
-    /// Records and registers Shift+F24, a combination no app uses, with
-    /// synthetic key presses. Run with `--ignored`.
+    /// Feeds key events straight to the recording hook, without a real
+    /// keyboard or hook.
+    fn feed(events: &[(u16, bool)]) -> Option<Option<Hotkey>> {
+        *RECORDING.lock().unwrap() = Some(Recording { thread: 0, modifiers: 0, result: None });
+        for (key, down) in events {
+            let info = KBDLLHOOKSTRUCT { vkCode: u32::from(*key), scanCode: 0, flags: 0, time: 0, dwExtraInfo: 0 };
+            let message = if *down { WM_KEYDOWN } else { WM_KEYUP };
+            unsafe {
+                listen(0, message as usize, &info as *const KBDLLHOOKSTRUCT as isize);
+            }
+        }
+        RECORDING.lock().unwrap().take().and_then(|state| state.result)
+    }
+
+    #[test]
+    fn records_single_keys_and_combinations() {
+        let f24 = u32::from(VK_F24);
+        assert_eq!(feed(&[(VK_F24, true)]), Some(Some(Hotkey { modifiers: 0, key: f24 })));
+        assert_eq!(
+            feed(&[(VK_LSHIFT, true), (VK_F24, true)]),
+            Some(Some(Hotkey { modifiers: MOD_SHIFT, key: f24 }))
+        );
+        assert_eq!(
+            feed(&[(VK_LCONTROL, true), (VK_LCONTROL, false), (VK_F24, true)]),
+            Some(Some(Hotkey { modifiers: 0, key: f24 }))
+        );
+        assert_eq!(feed(&[(VK_ESCAPE, true)]), Some(None));
+        assert_eq!(feed(&[(VK_LSHIFT, true)]), None);
+    }
+
+    /// Registers Shift+F24, a combination no app uses, and presses it with
+    /// synthetic input, which Windows blocks while an elevated window is in
+    /// front. Run with `--ignored`.
     #[test]
     #[ignore]
-    fn records_and_registers_shortcuts() {
-        let recorder = std::thread::spawn(|| record(Duration::from_secs(5)));
-        std::thread::sleep(Duration::from_millis(600));
-        press(&[(VK_SHIFT, true), (VK_F24, true), (VK_F24, false), (VK_SHIFT, false)]);
-        let recorded = recorder.join().unwrap();
-        assert_eq!(recorded, Some(Hotkey { modifiers: MOD_SHIFT, key: u32::from(VK_F24) }));
-
+    fn registers_shortcuts() {
+        let recorded = Some(Hotkey { modifiers: MOD_SHIFT, key: u32::from(VK_F24) });
         let hotkeys = Hotkeys::start().expect("thread");
         let events = hotkeys.events();
         hotkeys.set(vec![("test".into(), recorded.unwrap())]);

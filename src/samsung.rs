@@ -247,8 +247,13 @@ pub fn send_key(
 
     let request = tungstenite::client::IntoClientRequest::into_client_request(url.as_str())
         .map_err(|error| error.to_string())?;
-    let (mut socket, _response) = tungstenite::client_tls(request, stream)
-        .map_err(|error| format!("Cannot open the TV's control channel: {error}"))?;
+    let (mut socket, _response) = tungstenite::client_tls_with_config(
+        request,
+        stream,
+        None,
+        Some(tungstenite::Connector::Rustls(tv_tls())),
+    )
+    .map_err(|error| format!("Cannot open the TV's control channel: {error}"))?;
 
     let mut new_token = None;
     // The first message is the channel's own connect/unauthorized event, not
@@ -280,6 +285,66 @@ pub fn send_key(
     Ok(KeySendResult { new_token })
 }
 
+/// TLS for the TV's channel. The TV presents a self-signed certificate, so
+/// any certificate is accepted, as for IP Control; the connection only goes
+/// to the address the person entered, on their own network. The handshake
+/// signatures are still checked.
+fn tv_tls() -> std::sync::Arc<rustls::ClientConfig> {
+    use std::sync::{Arc, OnceLock};
+    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    Arc::clone(CONFIG.get_or_init(|| {
+        // Deprecated for lacking post-quantum key exchange, which TVs do
+        // not offer anyway.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .expect("ring supports the default TLS versions")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
+            .with_no_client_auth();
+        Arc::new(config)
+    }))
+}
+
+#[derive(Debug)]
+struct AnyCertificate(std::sync::Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, signature, &self.0.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, signature, &self.0.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
 fn read_json_message(
     socket: &mut tungstenite::WebSocket<impl Read + Write>,
 ) -> Result<Option<ChannelEvent>, String> {
@@ -295,6 +360,32 @@ fn read_json_message(
 #[cfg(test)]
 mod tests {
     /// Looks for TVs on this network; run with `--ignored`. Changes nothing.
+    #[test]
+    #[ignore]
+    fn opens_the_control_channel() {
+        // Connects to the first TV's remote channel and closes it again
+        // without sending a key: nothing changes on the TV.
+        let settings = crate::settings::load().expect("settings");
+        let device = settings.devices.first().expect("a TV");
+        let address = format!("{}:{}", device.address, super::WS_PORT);
+        let stream = std::net::TcpStream::connect(address).expect("connect");
+        let url = format!(
+            "wss://{}:{}/api/v2/channels/samsung.remote.control?name=TFRGIFNhbXN1bmcgQ29tcGFuaW9u",
+            device.address,
+            super::WS_PORT
+        );
+        let request = tungstenite::client::IntoClientRequest::into_client_request(url.as_str()).unwrap();
+        let (mut socket, _) = tungstenite::client_tls_with_config(
+            request,
+            stream,
+            None,
+            Some(tungstenite::Connector::Rustls(super::tv_tls())),
+        )
+        .expect("TLS handshake");
+        println!("first message: {:?}", socket.read().map(|message| message.to_string()));
+        let _ = socket.close(None);
+    }
+
     #[test]
     #[ignore]
     fn finds_tvs_on_the_network() {

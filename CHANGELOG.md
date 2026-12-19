@@ -1,3 +1,7 @@
+## v1.9.1 - 2026-12-19
+- **Type:** patch
+- **Description:** Keys to the TV's remote channel work again (its self-signed certificate was refused), fixing the Panel toggle and TV picture off protection; shortcuts accept a single key such as F24.
+
 ## v1.9.0 - 2026-12-19
 - **Type:** minor
 - **Description:** New Presets page: presets set several TV settings at once, toggles switch one setting (power, panel, game mode, energy saving), each with a shortcut that works anywhere in Windows.
