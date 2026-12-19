@@ -159,6 +159,7 @@ impl SamsungCompanion {
         let state = self.tv_state.get(&device.id).cloned().unwrap_or_default();
         let known = self.tv_state.contains_key(&device.id);
         let on = state.power_on == Some(true);
+        let standby = !state.offline && state.power_on == Some(false);
         let (status, color) = if busy && !paired {
             ("Pairing", Color::rgb(0x60, 0xA5, 0xFA))
         } else if busy {
@@ -169,19 +170,68 @@ impl SamsungCompanion {
             ("Offline", Color::rgb(0x9C, 0xA3, 0xAF))
         } else if on {
             ("On", Color::rgb(0x22, 0xC5, 0x5E))
-        } else if state.power_on == Some(false) {
+        } else if standby {
             ("Standby", Color::rgb(0xF5, 0x9E, 0x0B))
         } else {
             ("Unknown", Color::rgb(0x9C, 0xA3, 0xAF))
         };
-        // Model and address under the name. The switch shows on or off, so
-        // only other states (offline, working…) are spelled out here.
-        let details = [device.model.as_str(), device.address.as_str()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("  ·  ");
-        let mut line = vec![
+        let picture_mode = self
+            .picture
+            .get(&device.id)
+            .and_then(|picture| picture.get(ipcontrol::PICTURE_MODE.field))
+            .and_then(|value| value.as_str())
+            .map(|current| {
+                ipcontrol::picture_modes(current)
+                    .into_iter()
+                    .find(|(value, _)| value == current)
+                    .map_or_else(|| current.to_string(), |(_, label)| label)
+            });
+
+        // A small 16:9 screen with what the TV shows now.
+        let screen_lines: Vec<View> = if on {
+            let mut lines = vec![strong(state.input.as_deref().map_or_else(|| "On".to_string(), input_name))
+                .font_size(17.0)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .into()];
+            if let Some(mode) = picture_mode {
+                lines.push(middle_dim(mode).font_size(12.0).horizontal_alignment(HorizontalAlignment::Center).into());
+            }
+            lines
+        } else {
+            vec![middle_dim(if known { status } else { "" })
+                .font_size(12.0)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .into()]
+        };
+        let screen = Border::new()
+            .height(90.0)
+            .corner_radius(4.0)
+            .border_brush(ThemeBrush::CardStroke)
+            .border_thickness(1.0)
+            .background(Brush::Solid(if on {
+                Color::rgb(0x17, 0x2A, 0x45)
+            } else {
+                Color::rgb(0x05, 0x05, 0x05)
+            }))
+            .content(
+                StackPanel::new()
+                    .spacing(2.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .keyed_children(
+                        screen_lines
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, line)| KeyedView::new(index as u64 + u64::from(on) * 10, line)),
+                    ),
+            );
+
+        // Name, model, then state, address and MAC on one line.
+        let model = if device.model.is_empty() {
+            "Samsung TV".to_string()
+        } else {
+            format!("Samsung {}", device.model)
+        };
+        let mut facts = vec![
             Border::new()
                 .width(8.0)
                 .height(8.0)
@@ -189,71 +239,66 @@ impl SamsungCompanion {
                 .background(Brush::Solid(color))
                 .vertical_alignment(VerticalAlignment::Center)
                 .into(),
+            middle(status).font_size(13.0).into(),
         ];
-        if !matches!(status, "On" | "Standby") {
-            line.push(middle(status).font_size(13.0).into());
+        for part in [device.address.as_str(), device.mac.as_str()] {
+            if !part.is_empty() {
+                facts.push(middle_dim("·").font_size(13.0).into());
+                facts.push(middle_dim(part).font_size(13.0).into());
+            }
         }
-        line.push(middle_dim(details).font_size(13.0).into());
-        let status_line = horizontal(8.0, line);
-        let icon_button = |icon: Icon, label: &str, msg: Message| -> View {
-            Button::new()
-                .style(ButtonStyle::Subtle)
-                .automation_name(label)
-                .min_width(0.0)
-                .width(FIELD_HEIGHT)
-                .height(FIELD_HEIGHT)
-                .is_enabled(!busy)
-                .on_click(ctx.message(msg))
-                .content(padded(0.0, small_icon(icon)))
-                .tooltip(label)
-        };
-        // A switch shows the power state and changes it in one control.
-        let id = device.id.clone();
-        let power = ToggleSwitch::new()
-            .automation_name("Power")
+        let identity = stack_spaced(
+            2.0,
+            vec![
+                strong(device.name.clone()).font_size(20.0).max_lines(1).into(),
+                middle_dim(model).into(),
+                Border::new()
+                    .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
+                    .content(horizontal(8.0, facts))
+                    .into(),
+            ],
+        );
+
+        // TV settings as a square icon button, then power as the last action.
+        let settings_button: View = Button::new()
+            .automation_name("TV settings")
             .min_width(0.0)
-            .is_on(on)
-            .is_enabled(!busy && known)
+            .width(FIELD_HEIGHT)
+            .height(FIELD_HEIGHT)
+            .on_click(ctx.message(Message::OpenDeviceDialog(Some(device.id.clone()))))
+            .content(padded(0.0, small_icon(Icon::Settings)))
+            .tooltip("TV settings")
+            .into();
+        let power = KeyedView::new(
+            u64::from(on),
+            command(
+                ctx,
+                Icon::Power,
+                if on { "Turn off" } else { "Turn on" },
+                accent_if(!on),
+                !busy && known,
+                Message::TestDevice(device.id.clone(), DeviceAction::TogglePower),
+            ),
+        );
+        let actions = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
             .vertical_alignment(VerticalAlignment::Center)
-            .on_toggled(ctx.callback(move |value: bool| {
-                if value == on {
-                    Message::Nothing
-                } else {
-                    Message::TestDevice(id.clone(), DeviceAction::TogglePower)
-                }
-            }));
+            .keyed_children([KeyedView::new(100u64, settings_button), power]);
+
         let header = Grid::new()
-            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
-            .column_spacing(14.0)
+            .columns([GridLength::Pixel(160.0), GridLength::STAR, GridLength::Auto])
+            .column_spacing(20.0)
             .children((
-                cell(0, sized_icon(Icon::Tv, 28.0)),
-                cell(
-                    1,
-                    stack_spaced(
-                        3.0,
-                        vec![strong(device.name.clone()).font_size(16.0).max_lines(1).into(), status_line],
-                    ),
-                ),
-                cell(
-                    2,
-                    horizontal(
-                        4.0,
-                        vec![
-                            power.into(),
-                            icon_button(
-                                Icon::Tune,
-                                "Edit",
-                                Message::OpenDeviceDialog(Some(device.id.clone())),
-                            ),
-                            icon_button(
-                                Icon::Delete,
-                                "Remove",
-                                Message::AskRemoveDevice(device.id.clone()),
-                            ),
-                        ],
-                    ),
-                ),
+                cell(0, screen),
+                Border::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .content(identity),
+                cell(2, actions),
             ));
+        let divider: View = Border::new().height(1.0).background(ThemeBrush::CardStroke).into();
+
         let body: View = if !paired {
             split_row(
                 stack_spaced(
@@ -275,93 +320,57 @@ impl SamsungCompanion {
                     Message::TestDevice(device.id.clone(), DeviceAction::PairIpControl),
                 ),
             )
-        } else if on {
-            self.tv_controls(ctx, device, &state, busy)
+        } else if on || standby {
+            self.tv_controls(ctx, device, &state, busy, on)
         } else if state.offline {
             dim(if device.mac.is_empty() {
                 "Not reachable. Add its MAC address to wake it with Wake-on-LAN."
             } else {
                 "Not reachable. Turn on wakes it with Wake-on-LAN."
             })
-        } else if known {
-            dim("In standby. Brightness, input and picture settings are available while the TV is on.")
         } else {
             View::empty()
         };
-        let mut rows = vec![header, body];
+        let mut rows = vec![header, divider, body];
         if let Some(text) = self.device_status.get(&device.id) {
             rows.push(middle_dim(text.clone()).into());
         }
-        card(stack_spaced(16.0, rows))
+        card(stack_spaced(20.0, rows))
     }
 
-    /// Every control of a paired TV that is on, always visible, as rows in
-    /// the Windows Settings style: the name on the left, a control of one
-    /// common width on the right. Picture on one side, adjustments on the
-    /// other; one column when the window is narrow.
+    /// Controls of a paired TV, grouped by what they change: source and
+    /// picture choices, the picture levels as vertical sliders side by side,
+    /// then the enhancements. Every choice is a bar with all its values
+    /// visible, drawn like the tabs in Settings. In standby they stay in place,
+    /// unavailable.
     fn tv_controls(
         &self,
         ctx: &Ctx,
         device: &settings::Device,
         state: &ipcontrol::TvState,
         busy: bool,
+        on: bool,
     ) -> View {
-        const CONTROL: f64 = 240.0;
-        const ROW: f64 = 40.0;
+        const FADER: f64 = 150.0;
         let picture = self.picture.get(&device.id);
-        let row = |label: &str, control: View| -> View {
-            Grid::new()
-                .height(ROW)
-                .columns([GridLength::STAR, GridLength::Pixel(CONTROL)])
-                .column_spacing(16.0)
-                .children((cell(0, middle(label)), cell(1, control)))
+        let wide = self.content_width() >= 1000.0;
+        // Levels get a little more room than the choices beside them.
+        const LEVELS_SHARE: f64 = 1.2;
+        let inner = self.content_width() - 40.0;
+        let levels_width = if wide { (inner - 16.0) * LEVELS_SHARE / (1.0 + LEVELS_SHARE) } else { inner };
+        let fader_width = (levels_width - 34.0) / 6.0;
+        let field = |name: &str, control: View| -> View {
+            stack_spaced(6.0, vec![middle_dim(name).font_size(13.0).into(), control])
         };
-        let slider = |label: &str, min: i64, max: i64, value: Option<i64>, changed: Callback<f64>| -> View {
-            row(
-                label,
-                Grid::new()
-                    .columns([GridLength::STAR, GridLength::Pixel(28.0)])
-                    .column_spacing(10.0)
-                    .children((
-                        cell(
-                            0,
-                            Slider::new()
-                                .minimum(min as f64)
-                                .maximum(max as f64)
-                                .step_frequency(1.0)
-                                .value(value.unwrap_or(min) as f64)
-                                .is_enabled(value.is_some())
-                                .automation_name(label)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .on_value_changed(changed),
-                        ),
-                        cell(
-                            1,
-                            middle(value.map_or_else(|| "–".to_string(), |value| value.to_string()))
-                                .horizontal_alignment(HorizontalAlignment::Right),
-                        ),
-                    )),
-            )
-        };
-        let list = |label: &str,
-                    items: Vec<String>,
-                    selected: Option<usize>,
-                    enabled: bool,
-                    changed: Callback<Option<usize>>|
-         -> View {
-            row(
-                label,
-                ComboBox::new()
-                    .automation_name(label)
-                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .is_enabled(enabled)
-                    .placeholder_text(if enabled { "" } else { "Not available" })
-                    .items_source(items)
-                    .selected_index(selected)
-                    .on_selection_changed(changed)
-                    .into(),
-            )
+        let panel = |title: &str, content: View| -> View {
+            Border::new()
+                .background(ThemeBrush::CardBackground)
+                .border_brush(ThemeBrush::CardStroke)
+                .border_thickness(1.0)
+                .corner_radius(8.0)
+                .padding(16.0)
+                .content(stack_spaced(12.0, vec![strong(title).font_size(14.0).into(), content]))
+                .into()
         };
         let choice = |setting: ipcontrol::PictureSetting| -> View {
             let current = picture
@@ -375,19 +384,87 @@ impl SamsungCompanion {
                     .collect(),
                 ipcontrol::PictureKind::Level(..) => Vec::new(),
             };
-            let id = device.id.clone();
-            let field = setting.field;
-            list(
+            let selected = current.and_then(|current| options.iter().position(|(value, _)| value == current));
+            let items = options
+                .into_iter()
+                .enumerate()
+                .map(|(index, (_, label))| {
+                    (label, Message::PictureChosen(device.id.clone(), setting.field, Some(index)))
+                })
+                .collect();
+            field(
                 setting.label,
-                options.iter().map(|(_, label)| label.clone()).collect(),
-                current.and_then(|current| options.iter().position(|(value, _)| value == current)),
-                current.is_some(),
-                ctx.callback(move |index| Message::PictureChosen(id.clone(), field, index)),
+                option_bar(ctx, setting.label, items, selected, on && current.is_some()),
             )
         };
-        let level = |setting: &ipcontrol::PictureSetting| -> View {
+        let fader = |name: &str, min: i64, max: i64, value: Option<i64>, changed: Callback<f64>| -> View {
+            let enabled = on && value.is_some();
+            stack_spaced(
+                8.0,
+                vec![
+                    strong(value.filter(|_| on).map_or_else(|| "–".to_string(), |value| value.to_string()))
+                        .font_size(14.0)
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .into(),
+                    Slider::new()
+                        .orientation(Orientation::Vertical)
+                        .height(FADER)
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .minimum(min as f64)
+                        .maximum(max as f64)
+                        .step_frequency(1.0)
+                        .value(value.unwrap_or(min) as f64)
+                        .is_enabled(enabled)
+                        .automation_name(name)
+                        .on_value_changed(changed)
+                        .into(),
+                    fader_label(name, fader_width),
+                ],
+            )
+        };
+
+        // Source and picture.
+        let input = field(
+            "Input",
+            option_bar(
+                ctx,
+                "Input",
+                ipcontrol::INPUTS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, input)| (input_name(input), Message::InputChosen(device.id.clone(), Some(index))))
+                    .collect(),
+                state
+                    .input
+                    .as_deref()
+                    .and_then(|input| ipcontrol::INPUTS.iter().position(|item| *item == input)),
+                on && !busy,
+            ),
+        );
+        let [tone, enhancements @ ..] = ipcontrol::PICTURE_OPTIONS;
+        let source = panel(
+            "Source and picture",
+            stack_spaced(12.0, vec![input, choice(ipcontrol::PICTURE_MODE), choice(tone)]),
+        );
+
+        // Picture levels, Brightness (the backlight) first.
+        let backlight = self
+            .backlight_target
+            .get(&device.id)
+            .copied()
+            .or(state.backlight)
+            .map(i64::from);
+        let id = device.id.clone();
+        let mut faders = vec![fader(
+            "Brightness",
+            0,
+            i64::from(ipcontrol::BACKLIGHT_MAX),
+            backlight,
+            ctx.callback(move |value| Message::BacklightChanged(id.clone(), value)),
+        )];
+        for setting in &ipcontrol::PICTURE_LEVELS {
             let ipcontrol::PictureKind::Level(min, max) = setting.kind else {
-                return View::empty();
+                continue;
             };
             let value = self
                 .level_target
@@ -396,61 +473,81 @@ impl SamsungCompanion {
                 .or_else(|| picture.and_then(|picture| picture.get(setting.field)).and_then(ipcontrol::level_value));
             let id = device.id.clone();
             let field = setting.field;
-            slider(
+            faders.push(fader(
                 setting.label,
                 min,
                 max,
                 value,
                 ctx.callback(move |value| Message::PictureLevelChanged(id.clone(), field, value)),
-            )
-        };
-
-        let id = device.id.clone();
-        let input = list(
-            "Input",
-            ipcontrol::INPUTS.iter().map(|input| (*input).to_string()).collect(),
-            state
-                .input
-                .as_deref()
-                .and_then(|input| ipcontrol::INPUTS.iter().position(|item| *item == input)),
-            !busy,
-            ctx.callback(move |index| Message::InputChosen(id.clone(), index)),
-        );
-        let backlight = self
-            .backlight_target
-            .get(&device.id)
-            .copied()
-            .or(state.backlight)
-            .map(i64::from);
-        let id = device.id.clone();
-        let brightness = slider(
-            "Brightness",
-            0,
-            i64::from(ipcontrol::BACKLIGHT_MAX),
-            backlight,
-            ctx.callback(move |value| Message::BacklightChanged(id.clone(), value)),
-        );
-
-        let title = |text: &str| -> View { strong(text).font_size(14.0).margin(Thickness::new(0.0, 0.0, 0.0, 4.0)).into() };
-        let mut left = vec![title("Picture"), input, choice(ipcontrol::PICTURE_MODE)];
-        left.extend(ipcontrol::PICTURE_OPTIONS.into_iter().map(choice));
-        let mut right = vec![title("Adjustments"), brightness];
-        right.extend(ipcontrol::PICTURE_LEVELS.iter().map(level));
-        let half = (self.content_width() - 40.0 - 49.0) / 2.0;
-        if half < CONTROL + 140.0 {
-            return stack_spaced(16.0, vec![stack(left), stack(right)]);
+            ));
         }
-        Grid::new()
-            .columns([GridLength::STAR, GridLength::Pixel(1.0), GridLength::STAR])
-            .column_spacing(24.0)
-            .children((
-                Border::new().grid_column(0).content(stack(left)),
-                Border::new()
-                    .grid_column(1)
-                    .background(ThemeBrush::CardStroke)
-                    .margin(Thickness::new(0.0, 4.0, 0.0, 4.0)),
-                Border::new().grid_column(2).content(stack(right)),
-            ))
+        let mixer = Grid::new()
+            .columns(vec![GridLength::STAR; faders.len()])
+            .keyed_children(
+                faders
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, fader)| {
+                        KeyedView::new(index as u64, Border::new().grid_column(index as i32).content(fader))
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        let levels = panel("Picture levels", mixer.into());
+
+        // Enhancements: four bars on one line, or two lines when narrow.
+        let extras: Vec<View> = enhancements.into_iter().map(choice).collect();
+        let row = |items: Vec<View>| -> View {
+            let count = items.len();
+            Grid::new()
+                .columns(vec![GridLength::STAR; count])
+                .column_spacing(16.0)
+                .keyed_children(
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, item)| {
+                            KeyedView::new(index as u64, Border::new().grid_column(index as i32).content(item))
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .into()
+        };
+        let enhancements = panel(
+            "Enhancements",
+            if wide {
+                row(extras)
+            } else {
+                let mut extras = extras;
+                let second = extras.split_off(2);
+                stack_spaced(12.0, vec![row(extras), row(second)])
+            },
+        );
+
+        let top = if wide {
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Star(LEVELS_SHARE)])
+                .column_spacing(16.0)
+                .children((
+                    Border::new().grid_column(0).content(source),
+                    Border::new().grid_column(1).content(levels),
+                ))
+                .into()
+        } else {
+            stack_spaced(16.0, vec![source, levels])
+        };
+        let mut parts = vec![top, enhancements];
+        if !on {
+            parts.push(horizontal(
+                8.0,
+                vec![
+                    sized_icon(Icon::Info, 14.0),
+                    middle_dim("Picture settings can be changed while the TV is on.")
+                        .font_size(13.0)
+                        .into(),
+                ],
+            ));
+        }
+        stack_spaced(16.0, parts)
     }
     /// Add or change a TV: found on the network, or by its address.
     fn device_dialog(&self, ctx: &Ctx) -> View {
@@ -568,6 +665,22 @@ impl SamsungCompanion {
             content.push(dim("Looking for the TV…"));
         } else if !self.device_model_input.is_empty() {
             content.push(dim(format!("Found {}", self.device_model_input)));
+        }
+        if let Some(id) = &self.editing_device {
+            content.push(
+                Border::new()
+                    .margin(Thickness::new(0.0, 4.0, 0.0, 0.0))
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .content(command(
+                        ctx,
+                        Icon::Delete,
+                        "Remove this TV",
+                        None,
+                        true,
+                        Message::AskRemoveDevice(id.clone()),
+                    ))
+                    .into(),
+            );
         }
         dialog(Dialog {
             open: self.device_dialog_open,
@@ -1670,4 +1783,35 @@ impl KeyedTab {
     fn wrap(tab: &'static str, body: View) -> View {
         StackPanel::new().keyed_children([KeyedView::new(tab, body)])
     }
+}
+/// "HDMI1" as the TV names an input, "HDMI 1" as shown.
+fn input_name(input: &str) -> String {
+    match input.strip_prefix("HDMI") {
+        Some(number) => format!("HDMI {number}"),
+        None => input.to_string(),
+    }
+}
+
+/// Name under a vertical slider, centred; on more lines when it does not fit
+/// in the slider's column.
+fn fader_label(name: &str, width: f64) -> View {
+    // Rough width of 13 px text in Segoe UI.
+    let fits = |text: &str| layout::text_width(text.chars().count() as f64 * 6.6) <= width - 6.0;
+    let lines: Vec<String> = if fits(name) {
+        vec![name.to_string()]
+    } else {
+        name.split(' ').map(str::to_string).collect()
+    };
+    StackPanel::new()
+        .horizontal_alignment(HorizontalAlignment::Center)
+        .keyed_children(lines.into_iter().enumerate().map(|(index, line)| {
+            KeyedView::new(
+                index as u64,
+                middle_dim(line)
+                    .font_size(13.0)
+                    .max_lines(1)
+                    .horizontal_alignment(HorizontalAlignment::Center),
+            )
+        }))
+        .into()
 }

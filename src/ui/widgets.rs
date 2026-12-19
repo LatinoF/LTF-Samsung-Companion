@@ -287,6 +287,40 @@ pub fn tab_bar(
     )
 }
 
+/// Joined bar with one equally wide button per value, drawn like the tabs in
+/// Settings: the chosen value in the accent color.
+pub fn option_bar(
+    ctx: &Ctx,
+    name: &str,
+    options: Vec<(String, Message)>,
+    selected: Option<usize>,
+    enabled: bool,
+) -> View {
+    let count = options.len();
+    let cells = options.into_iter().enumerate().map(|(index, (label, message))| {
+        let active = selected == Some(index);
+        let button = Button::new()
+            .style(if active { ButtonStyle::Accent } else { ButtonStyle::Subtle })
+            .is_enabled(enabled)
+            .automation_name(format!("{name}: {label}{}", if active { ", selected" } else { "" }))
+            .min_width(0.0)
+            .height(BAR_CONTENT)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .on_click(ctx.message(message))
+            .content(middle(label).max_lines(1));
+        KeyedView::new(
+            index as u64 * 2 + u64::from(active),
+            Border::new().grid_column(index as i32).corner_radius(4.0).content(button),
+        )
+    });
+    bar_frame(
+        BAR_INSET,
+        Grid::new()
+            .columns(vec![GridLength::STAR; count])
+            .keyed_children(cells.collect::<Vec<_>>()),
+    )
+}
+
 pub fn stack_spaced(spacing: f64, items: Vec<View>) -> View {
     StackPanel::new().spacing(spacing).keyed_children(
         items

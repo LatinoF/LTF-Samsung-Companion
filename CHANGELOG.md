@@ -1,3 +1,7 @@
+## v1.8.4 - 2026-12-19
+- **Type:** patch
+- **Description:** TV card redesigned as a device panel: screen preview header with TV settings and Turn on/off buttons, option bars for choices, vertical sliders for picture levels, Remove moved into the TV settings dialog.
+
 ## v1.8.3 - 2026-12-19
 - **Type:** patch
 - **Description:** TV card controls redesigned as Settings-style rows in two columns (Picture, Adjustments) with one control width; header without the duplicate On status.

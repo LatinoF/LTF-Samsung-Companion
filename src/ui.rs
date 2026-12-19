@@ -1174,7 +1174,12 @@ impl Component for SamsungCompanion {
                     Err(error) => self.device_validation_message = error,
                 }
             }
-            Message::AskRemoveDevice(id) => self.remove_device = Some(id),
+            Message::AskRemoveDevice(id) => {
+                // Asked from the Edit TV dialog: that one closes, the question
+                // follows it.
+                self.device_dialog_open = false;
+                self.remove_device = Some(id);
+            }
             Message::RemoveDialogClosed(result) => {
                 let Some(id) = self.remove_device.take() else {
                     return;
