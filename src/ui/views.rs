@@ -1015,6 +1015,40 @@ impl SamsungCompanion {
         })
     }
 
+    /// Asks before an exception, a preset or toggle, or the log is deleted.
+    fn remove_item_dialog(&self, ctx: &Ctx) -> View {
+        let (title, text) = match self.remove_item {
+            Some(Removal::Exception(index)) => {
+                let name = self
+                    .settings
+                    .protection
+                    .exceptions
+                    .get(index)
+                    .map_or_else(|| "this app".to_string(), |exception| exception.friendly_name.clone());
+                ("Remove exception?", format!("{name} is removed from the exceptions. You can add it again later."))
+            }
+            Some(Removal::Preset(index)) => {
+                let preset = self.settings.presets.get(index);
+                let toggle = preset.is_some_and(|preset| preset.kind == settings::TOGGLE);
+                let name = preset.map_or_else(|| "It".to_string(), |preset| preset.name.clone());
+                (
+                    if toggle { "Remove toggle?" } else { "Remove preset?" },
+                    format!("{name} and its shortcut are removed. This cannot be undone."),
+                )
+            }
+            Some(Removal::Log) | None => ("Clear the log?", "Every line of this session's log is removed.".to_string()),
+        };
+        dialog(Dialog {
+            open: self.remove_item.is_some(),
+            title,
+            width: 400.0,
+            content: label(text),
+            primary: Some((Icon::Delete, if self.remove_item == Some(Removal::Log) { "Clear" } else { "Remove" }, true)),
+            close: "Cancel",
+            closed: ctx.callback(Message::RemoveItemClosed),
+        })
+    }
+
     // ----------------------------------------------------------- Presets
 
     /// The toggles or the presets, as cards, with a card to add one.
@@ -1055,7 +1089,7 @@ impl SamsungCompanion {
                                 .margin(Thickness::new(0.0, 0.0, 8.0, 0.0))
                                 .into(),
                             icon_button(ctx, Icon::Tune, format!("Edit {name}"), Message::OpenPresetDialog(Some(index))),
-                            icon_button(ctx, Icon::Delete, format!("Remove {name}"), Message::RemovePreset(index)),
+                            icon_button(ctx, Icon::Delete, format!("Remove {name}"), Message::AskRemove(Removal::Preset(index))),
                             Border::new()
                                 .margin(Thickness::new(8.0, 0.0, 0.0, 0.0))
                                 .content(switch(
@@ -1688,7 +1722,7 @@ impl SamsungCompanion {
                             icon_button(
                                 Icon::Delete,
                                 format!("Remove {name}"),
-                                Message::RemoveException(index),
+                                Message::AskRemove(Removal::Exception(index)),
                             ),
                             Border::new()
                                 .margin(Thickness::new(8.0, 0.0, 0.0, 0.0))
@@ -1962,7 +1996,7 @@ impl SamsungCompanion {
         let mut items = vec![page_header("Diagnostics", &self.status)];
         items.push(split_row(
             dim("Session log only; nothing here is written to disk."),
-            button(ctx, Icon::ClearDone, "Clear", Message::ClearLog),
+            button(ctx, Icon::ClearDone, "Clear", Message::AskRemove(Removal::Log)),
         ));
         items.push(card(stack_spaced(
             4.0,
@@ -2479,6 +2513,7 @@ impl SamsungCompanion {
             self.preset_dialog(ctx),
             self.device_dialog(ctx),
             self.remove_device_dialog(ctx),
+            self.remove_item_dialog(ctx),
             View::component::<ColorPicker>(PickerInput {
                 color: self.color_pick,
                 closed: ctx.callback(Message::ColorPicked),

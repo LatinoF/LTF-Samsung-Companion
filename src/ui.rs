@@ -174,6 +174,14 @@ impl DeviceAction {
     }
 }
 
+/// Something a delete button removes, waiting for the user to confirm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Removal {
+    Exception(usize),
+    Preset(usize),
+    Log,
+}
+
 #[derive(Clone)]
 pub enum Message {
     Nothing,
@@ -197,6 +205,9 @@ pub enum Message {
     TvDetected(String, Result<samsung::FoundTv, String>),
     AskRemoveDevice(String),
     RemoveDialogClosed(ContentDialogResult),
+    /// Asks before something is deleted; the answer comes as `RemoveItemClosed`.
+    AskRemove(Removal),
+    RemoveItemClosed(ContentDialogResult),
     TestDevice(String, DeviceAction),
     /// Result of an automation action: device id, label, outcome and a new
     /// remote-control token.
@@ -366,6 +377,7 @@ pub struct SamsungCompanion {
     detecting: bool,
     /// TV waiting for confirmation of its removal.
     remove_device: Option<String>,
+    remove_item: Option<Removal>,
     /// TVs with a background state read on its way.
     reading: BTreeSet<String>,
     /// Ticks since the TV states were last read.
@@ -1214,6 +1226,10 @@ impl Component for SamsungCompanion {
             scanning: false,
             detecting: false,
             remove_device: None,
+            // Debug previews can ask to remove the first preset at start.
+            remove_item: (cfg!(debug_assertions)
+                && std::env::var("LTF_OPEN_DIALOG").is_ok_and(|value| value == "remove"))
+            .then_some(Removal::Preset(0)),
             reading: BTreeSet::new(),
             device_ticks: 0,
             tv_state: BTreeMap::new(),
@@ -1826,6 +1842,21 @@ impl Component for SamsungCompanion {
                     condition.set(exception, value);
                     self.save_settings();
                 }
+            }
+            Message::AskRemove(item) => self.remove_item = Some(item),
+            Message::RemoveItemClosed(result) => {
+                let Some(item) = self.remove_item.take() else {
+                    return;
+                };
+                if result != ContentDialogResult::Primary {
+                    return;
+                }
+                let message = match item {
+                    Removal::Exception(index) => Message::RemoveException(index),
+                    Removal::Preset(index) => Message::RemovePreset(index),
+                    Removal::Log => Message::ClearLog,
+                };
+                self.update(message, context);
             }
             Message::RemoveException(index) => {
                 if index < self.settings.protection.exceptions.len() {

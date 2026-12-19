@@ -1,3 +1,7 @@
+## v1.9.11 - 2026-12-20
+- **Type:** patch
+- **Description:** Every delete button asks for confirmation first: exceptions, presets, toggles and clearing the log, as removing a TV already did.
+
 ## v1.9.10 - 2026-12-20
 - **Type:** patch
 - **Description:** The panels inside the TV card use the same spacing as every other card in the app.
