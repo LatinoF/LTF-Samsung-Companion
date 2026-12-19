@@ -264,6 +264,7 @@ pub enum Message {
     AutomationTabSelected(&'static str),
     PresetNameChanged(String),
     PresetDeviceChosen(Option<usize>),
+    DashboardDeviceChosen(Option<usize>),
     PresetToggleChosen(Option<usize>),
     PresetTicked(&'static str, bool),
     PresetValueChosen(&'static str, serde_json::Value),
@@ -378,6 +379,8 @@ pub struct SamsungCompanion {
     /// TV waiting for confirmation of its removal.
     remove_device: Option<String>,
     remove_item: Option<Removal>,
+    /// The TV the Dashboard shows; the first one until another is chosen.
+    dashboard_device: Option<String>,
     /// TVs with a background state read on its way.
     reading: BTreeSet<String>,
     /// Ticks since the TV states were last read.
@@ -1227,6 +1230,7 @@ impl Component for SamsungCompanion {
             detecting: false,
             remove_device: None,
             // Debug previews can ask to remove the first preset at start.
+            dashboard_device: None,
             remove_item: (cfg!(debug_assertions)
                 && std::env::var("LTF_OPEN_DIALOG").is_ok_and(|value| value == "remove"))
             .then_some(Removal::Preset(0)),
@@ -1904,6 +1908,11 @@ impl Component for SamsungCompanion {
             Message::PresetNameChanged(value) => {
                 if value != self.preset_form.name {
                     self.preset_form.name = value;
+                }
+            }
+            Message::DashboardDeviceChosen(index) => {
+                if let Some(device) = index.and_then(|index| self.settings.devices.get(index)) {
+                    self.dashboard_device = Some(device.id.clone());
                 }
             }
             Message::PresetDeviceChosen(index) => {

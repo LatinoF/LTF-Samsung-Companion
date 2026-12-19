@@ -63,9 +63,15 @@ impl SamsungCompanion {
             )));
         }
         let wide = self.content_width() >= 1000.0;
-        // One TV fills its column, so both columns end at the same line.
-        let fill = wide && self.settings.devices.len() == 1;
-        for device in &self.settings.devices {
+        // The chosen TV, or the first; it fills its column, so both columns
+        // end at the same line.
+        let fill = wide;
+        let shown = self
+            .dashboard_device
+            .as_deref()
+            .and_then(|id| self.device_by_id(id))
+            .or_else(|| self.settings.devices.first());
+        if let Some(device) = shown {
             tvs.push(self.dashboard_tv(ctx, device, fill));
         }
 
@@ -243,10 +249,30 @@ impl SamsungCompanion {
         } else {
             ("Unknown", Color::rgb(0x9C, 0xA3, 0xAF))
         };
+        // The list of TVs, then power for the one shown.
+        let picker: View = ComboBox::new()
+            .automation_name("TV")
+            .width(CONTROL_WIDTH)
+            .items_source(self.settings.devices.iter().map(|device| device.name.clone()).collect::<Vec<_>>())
+            .selected_index(self.settings.devices.iter().position(|item| item.id == device.id))
+            .on_selection_changed(ctx.callback(Message::DashboardDeviceChosen))
+            .into();
+        let power = KeyedView::new(
+            u64::from(on),
+            command(
+                ctx,
+                Icon::Power,
+                if on { "Turn off" } else { "Turn on" },
+                accent_if(!on),
+                !busy && known,
+                Message::TestDevice(device.id.clone(), DeviceAction::TogglePower),
+            ),
+        );
         let header = horizontal(
             10.0,
             vec![
-                strong(device.name.clone()).font_size(16.0).max_lines(1).into(),
+                picker,
+                StackPanel::new().keyed_children([power]).into(),
                 Border::new()
                     .width(8.0)
                     .height(8.0)
@@ -260,7 +286,11 @@ impl SamsungCompanion {
         let body: View = if !paired {
             dim("Not paired. Pair it on the Devices page.")
         } else if state.offline {
-            dim("Not reachable. Turn it on from the Devices page.")
+            dim(if device.mac.is_empty() {
+                "Not reachable. Add its MAC address on the Devices page to wake it with Wake-on-LAN."
+            } else {
+                "Not reachable. Turn on wakes it with Wake-on-LAN."
+            })
         } else if !(on || standby) {
             View::empty()
         } else {

@@ -1,3 +1,7 @@
+## v1.9.15 - 2026-12-20
+- **Type:** patch
+- **Description:** Dashboard TV card: a list to choose the TV (the first one by default) instead of its name, with a Turn on / Turn off button next to it that follows the TV's state.
+
 ## v1.9.14 - 2026-12-20
 - **Type:** patch
 - **Description:** Automations: the TV name sits right after the name of the preset or toggle, in parentheses.
