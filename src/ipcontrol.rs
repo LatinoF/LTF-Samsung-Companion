@@ -339,6 +339,12 @@ pub fn read_picture(address: &str, token: &str) -> Result<Picture, String> {
     Ok(picture)
 }
 
+/// Reads one picture setting.
+pub fn picture_value(address: &str, token: &str, setting: &PictureSetting) -> Result<Value, String> {
+    let result = call(address, token, setting.method, None)?;
+    field(&result, setting.field)
+}
+
 /// Changes one picture setting; returns the value the TV confirmed.
 pub fn set_picture(address: &str, token: &str, setting: &PictureSetting, value: Value) -> Result<Value, String> {
     let result = call(address, token, setting.method, Some((setting.field, value)))?;

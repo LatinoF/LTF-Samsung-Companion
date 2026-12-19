@@ -1,3 +1,8 @@
+## v1.9.0 - 2026-12-19
+- **Type:** minor
+- **Description:** New Presets page: presets set several TV settings at once, toggles switch one setting (power, panel, game mode, energy saving), each with a shortcut that works anywhere in Windows.
+- **Notes:** The panel toggle keeps the panel off until pressed again; mouse and keyboard do not bring it back, and protection leaves that TV alone meanwhile.
+
 ## v1.8.10 - 2026-12-19
 - **Type:** patch
 - **Description:** Protection page: the settings group is titled Settings instead of a second Protection.

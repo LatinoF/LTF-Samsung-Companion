@@ -149,12 +149,60 @@ pub struct AutomationSettings {
     pub turn_off: std::collections::BTreeSet<String>,
 }
 
+/// A key combination for a shortcut that works anywhere in Windows: the
+/// `MOD_*` flags of `RegisterHotKey` and a virtual-key code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hotkey {
+    pub modifiers: u32,
+    pub key: u32,
+}
+
+/// Sets several TV settings in one go.
+pub const PRESET: &str = "preset";
+/// Turns one setting on when it is off, and off when it is on.
+pub const TOGGLE: &str = "toggle";
+
+/// A preset or a toggle, run from its card or its shortcut.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preset {
+    pub id: String,
+    pub name: String,
+    /// `PRESET` or `TOGGLE`.
+    pub kind: String,
+    /// Off keeps the preset without its shortcut.
+    pub enabled: bool,
+    /// `Device::id` of the TV it changes.
+    pub device: String,
+    pub hotkey: Option<Hotkey>,
+    /// A preset's settings, by key (see `presets`), with their values.
+    pub values: std::collections::BTreeMap<String, serde_json::Value>,
+    /// The setting a toggle switches, see `presets::TOGGLES`.
+    pub toggle: String,
+}
+
+impl Default for Preset {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            kind: PRESET.into(),
+            enabled: true,
+            device: String::new(),
+            hotkey: None,
+            values: std::collections::BTreeMap::new(),
+            toggle: "gameMode".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub devices: Vec<Device>,
     pub protection: ProtectionSettings,
     pub automation: AutomationSettings,
+    pub presets: Vec<Preset>,
     pub start_with_windows: bool,
     pub start_minimized: bool,
     pub minimize_to_tray: bool,
@@ -181,6 +229,7 @@ impl Default for AppSettings {
             devices: Vec::new(),
             protection: ProtectionSettings::default(),
             automation: AutomationSettings::default(),
+            presets: Vec::new(),
             start_with_windows: false,
             start_minimized: false,
             minimize_to_tray: false,

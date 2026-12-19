@@ -26,6 +26,7 @@ impl SamsungCompanion {
         match self.page {
             Page::Dashboard => self.dashboard_page(),
             Page::Devices => self.devices_page(ctx),
+            Page::Presets => self.presets_page(ctx),
             Page::Protection => self.protection_page(ctx),
             Page::Automation => self.automation_page(ctx),
             Page::Diagnostics => self.diagnostics_page(ctx),
@@ -716,6 +717,431 @@ impl SamsungCompanion {
         })
     }
 
+    // ----------------------------------------------------------- Presets
+
+    fn presets_page(&self, ctx: &Ctx) -> View {
+        let mut items = vec![page_header("Presets", &self.status)];
+        if self.settings.devices.is_empty() {
+            items.push(card(dim("Add a TV on the Devices page first.")));
+            return stack(items);
+        }
+        let toggles = self.settings.presets.iter().filter(|preset| preset.kind == settings::TOGGLE).count();
+        let presets = self.settings.presets.len() - toggles;
+        let count = |number: usize, one: &str, many: &str| {
+            if number == 1 { format!("1 {one}") } else { format!("{number} {many}") }
+        };
+        items.push(
+            middle_dim(format!(
+                "{}, {}  ·  shortcuts work anywhere in Windows",
+                count(presets, "preset", "presets"),
+                count(toggles, "toggle", "toggles")
+            ))
+            .into(),
+        );
+        let mut cards: Vec<View> = self
+            .settings
+            .presets
+            .iter()
+            .enumerate()
+            .map(|(index, preset)| self.preset_card(ctx, index, preset))
+            .collect();
+        cards.push(add_card(ctx, "Add preset", Message::OpenPresetDialog(None)));
+        items.push(if self.content_width() >= 700.0 { pairs(cards) } else { stack(cards) });
+        stack(items)
+    }
+
+    /// One preset or toggle: its name and type, its TV and buttons, what it
+    /// changes or the state of its setting, then its shortcut and a button
+    /// that runs it.
+    fn preset_card(&self, ctx: &Ctx, index: usize, preset: &settings::Preset) -> View {
+        let toggle = preset.kind == settings::TOGGLE;
+        let device = self.device_by_id(&preset.device);
+        let name = &preset.name;
+        let tag = Border::new()
+            .padding(Thickness::new(7.0, 1.0, 7.0, 2.0))
+            .corner_radius(4.0)
+            .border_thickness(1.0)
+            .border_brush(if toggle { ThemeBrush::Accent } else { ThemeBrush::CardStroke })
+            .vertical_alignment(VerticalAlignment::Center)
+            .content(
+                middle(if toggle { "TOGGLE" } else { "PRESET" })
+                    .font_size(11.0)
+                    .font_weight(FontWeight::SEMI_BOLD),
+            );
+        let header = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(12.0)
+            .children((
+                cell(
+                    0,
+                    horizontal(10.0, vec![strong(name.clone()).font_size(15.0).max_lines(1).into(), tag.into()]),
+                ),
+                cell(
+                    1,
+                    horizontal(
+                        2.0,
+                        vec![
+                            middle_dim(device.map_or_else(|| "No TV".to_string(), |device| device.name.clone()))
+                                .margin(Thickness::new(0.0, 0.0, 8.0, 0.0))
+                                .into(),
+                            icon_button(ctx, Icon::Tune, format!("Edit {name}"), Message::OpenPresetDialog(Some(index))),
+                            icon_button(ctx, Icon::Delete, format!("Remove {name}"), Message::RemovePreset(index)),
+                            Border::new()
+                                .margin(Thickness::new(8.0, 0.0, 0.0, 0.0))
+                                .content(switch(
+                                    &format!("Shortcut of {name}"),
+                                    preset.enabled,
+                                    ctx.callback(move |value| Message::PresetEnabled(index, value)),
+                                ))
+                                .into(),
+                        ],
+                    ),
+                ),
+            ));
+
+        let id = &preset.device;
+        let state = self.tv_state.get(id);
+        let picture = self.picture.get(id);
+        let body: View = if toggle {
+            let panel_off = device.is_some_and(|device| self.panels.is_off(&device.address));
+            let on = presets::toggle_is_on(&preset.toggle, state, picture, panel_off);
+            let pill = Border::new()
+                .padding(Thickness::new(10.0, 2.0, 10.0, 3.0))
+                .corner_radius(4.0)
+                .border_thickness(1.0)
+                .border_brush(if on == Some(true) { ThemeBrush::Accent } else { ThemeBrush::CardStroke })
+                .background(if on == Some(true) { ThemeBrush::Accent } else { ThemeBrush::ControlFill })
+                .content(middle(match on {
+                    Some(true) => "On",
+                    Some(false) => "Off",
+                    None => "Unknown",
+                }).font_size(13.0));
+            horizontal(
+                8.0,
+                vec![
+                    middle_dim(format!("{} is", presets::toggle_label(&preset.toggle))).into(),
+                    pill.into(),
+                ],
+            )
+        } else {
+            let changes: Vec<String> = presets::preset_keys()
+                .into_iter()
+                .filter_map(|key| preset.values.get(key).map(|value| presets::describe(key, value)))
+                .collect();
+            dim(if changes.is_empty() { "Changes nothing".to_string() } else { changes.join("  ·  ") })
+        };
+
+        let refused = self.hotkeys_refused.contains(&preset.id);
+        let shortcut: View = match &preset.hotkey {
+            Some(hotkey) => {
+                let mut parts = vec![key_caps(hotkeys::describe(hotkey))];
+                if !preset.enabled {
+                    parts.push(middle_dim("Shortcut off").into());
+                } else if refused {
+                    parts.push(middle_dim("Used by another program").into());
+                }
+                horizontal(12.0, parts)
+            }
+            None => middle_dim("No shortcut").into(),
+        };
+        let busy = self.preset_busy.contains(&preset.id);
+        let run = command(
+            ctx,
+            if toggle { Icon::Refresh } else { Icon::Play },
+            if busy {
+                "Working…"
+            } else if toggle {
+                "Switch"
+            } else {
+                "Apply"
+            },
+            None,
+            !busy && device.is_some(),
+            Message::RunPreset(preset.id.clone()),
+        );
+        let mut rows = vec![header, body, split_row(shortcut, run)];
+        if let Some(text) = self.preset_status.get(&preset.id) {
+            rows.push(middle_dim(text.clone()).into());
+        }
+        card(stack_spaced(14.0, rows))
+    }
+
+    /// Add or change a preset or a toggle.
+    fn preset_dialog(&self, ctx: &Ctx) -> View {
+        let form = &self.preset_form;
+        let toggle = form.kind == settings::TOGGLE;
+        let editing = matches!(self.preset_dialog, Some(Some(_)));
+        let title = match (editing, toggle) {
+            (false, false) => "Add preset",
+            (true, false) => "Edit preset",
+            (false, true) => "Add toggle",
+            (true, true) => "Edit toggle",
+        };
+        let two = |left: View, right: View| -> View {
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::STAR])
+                .column_spacing(12.0)
+                .children((
+                    Border::new().grid_column(0).vertical_alignment(VerticalAlignment::Bottom).content(left),
+                    Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Bottom).content(right),
+                ))
+                .into()
+        };
+        let kind = named(
+            "Type",
+            option_bar(
+                ctx,
+                "Type",
+                vec![
+                    ("Preset".to_string(), Message::PresetKindChosen(settings::PRESET)),
+                    ("Toggle".to_string(), Message::PresetKindChosen(settings::TOGGLE)),
+                ],
+                Some(usize::from(toggle)),
+                true,
+            ),
+        );
+
+        // The keys, or what to do; Record listens for new ones.
+        let keys: View = if self.recording {
+            middle("Press the keys…  Esc cancels").font_size(13.0).into()
+        } else {
+            match &form.hotkey {
+                Some(hotkey) => key_caps(hotkeys::describe(hotkey)),
+                None => middle_dim("None").into(),
+            }
+        };
+        let mut shortcut_parts: Vec<View> = vec![
+            Border::new()
+                .grid_column(0)
+                .height(FIELD_HEIGHT)
+                .padding(Thickness::xy(8.0, 0.0))
+                .corner_radius(4.0)
+                .background(ThemeBrush::ControlFill)
+                .border_brush(if self.recording { ThemeBrush::Accent } else { ThemeBrush::ControlStroke })
+                .border_thickness(1.0)
+                .content(Border::new().vertical_alignment(VerticalAlignment::Center).content(keys))
+                .into(),
+            Border::new()
+                .grid_column(1)
+                .content(
+                    Button::new()
+                        .automation_name("Record a shortcut")
+                        .is_enabled(!self.recording)
+                        .height(FIELD_HEIGHT)
+                        .on_click(ctx.message(Message::RecordShortcut))
+                        .content(middle("Record")),
+                )
+                .into(),
+        ];
+        if form.hotkey.is_some() && !self.recording {
+            shortcut_parts.push(
+                Border::new()
+                    .grid_column(2)
+                    .content(
+                        Button::new()
+                            .automation_name("Remove the shortcut")
+                            .min_width(0.0)
+                            .width(FIELD_HEIGHT)
+                            .height(FIELD_HEIGHT)
+                            .on_click(ctx.message(Message::ClearShortcut))
+                            .content(padded(0.0, small_icon(Icon::Cancel))),
+                    )
+                    .into(),
+            );
+        }
+        let shortcut = named(
+            "Shortcut",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                .column_spacing(6.0)
+                .keyed_children(
+                    shortcut_parts
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, part)| KeyedView::new(index as u64, part))
+                        .collect::<Vec<_>>(),
+                ),
+        );
+        let name = named(
+            "Name",
+            text_field("Name", if toggle { "Game mode" } else { "Night" }, &form.name, ctx.callback(Message::PresetNameChanged)),
+        );
+        let tv = named(
+            "TV",
+            ComboBox::new()
+                .automation_name("TV")
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .items_source(self.settings.devices.iter().map(|device| device.name.clone()).collect::<Vec<_>>())
+                .selected_index(self.settings.devices.iter().position(|device| device.id == form.device))
+                .on_selection_changed(ctx.callback(Message::PresetDeviceChosen)),
+        );
+
+        let mut content = vec![kind, two(name, tv), shortcut];
+        if toggle {
+            let setting = named(
+                "Setting",
+                ComboBox::new()
+                    .automation_name("Setting")
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .items_source(presets::TOGGLES.iter().map(|(_, label)| *label).collect::<Vec<_>>())
+                    .selected_index(presets::TOGGLES.iter().position(|(key, _)| *key == form.toggle))
+                    .on_selection_changed(ctx.callback(Message::PresetToggleChosen)),
+            );
+            content.push(setting);
+            content.push(dim(match form.toggle.as_str() {
+                presets::PANEL => {
+                    "Each press turns the panel off if it is on, and back on if it is off. Unlike \
+                     protection, the mouse and keyboard do not turn it back on."
+                }
+                "gameMode" => "Each press turns it on if it is off, and off if it is on. Auto counts as on.",
+                _ => "Each press turns it on if it is off, and off if it is on.",
+            }));
+        } else {
+            let start = command(ctx, Icon::Refresh, "Current TV values", None, true, Message::PresetReadTv);
+            content.push(split_row(
+                stack_spaced(
+                    2.0,
+                    vec![
+                        middle("Settings to change").into(),
+                        middle_dim("Only ticked settings change.").font_size(12.0).into(),
+                    ],
+                ),
+                start,
+            ));
+            // The list scrolls inside the dialog, so Save stays in view.
+            content.push(
+                ScrollViewer::new()
+                    .height((self.window_height - 560.0).clamp(160.0, 640.0))
+                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                    .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                    .content(self.preset_settings(ctx))
+                    .into(),
+            );
+        }
+        if let Some(problem) = self.preset_problem() {
+            content.push(dim(problem));
+        }
+        dialog(Dialog {
+            open: self.preset_dialog.is_some(),
+            title,
+            width: 500.0,
+            content: stack_spaced(14.0, content),
+            primary: Some((Icon::Save, "Save", self.preset_problem().is_none())),
+            close: "Cancel",
+            closed: ctx.callback(Message::PresetDialogClosed),
+        })
+    }
+
+    /// Every setting a preset can change, each with a tick box: only ticked
+    /// ones are changed. Changing a value ticks it.
+    fn preset_settings(&self, ctx: &Ctx) -> View {
+        let value = |key: &str| self.preset_values.get(key).cloned().unwrap_or_default();
+        let choice_bar = |key: &'static str, options: Vec<(String, String)>| -> View {
+            let current = value(key);
+            let current = current.as_str().unwrap_or_default();
+            let selected = options.iter().position(|(known, _)| known == current);
+            option_bar(
+                ctx,
+                presets::label(key),
+                options
+                    .into_iter()
+                    .map(|(known, label)| (label, Message::PresetValueChosen(key, serde_json::json!(known))))
+                    .collect(),
+                selected,
+                true,
+            )
+        };
+        let level = |key: &'static str, min: i64, max: i64| -> View {
+            let current = ipcontrol::level_value(&value(key)).unwrap_or(min);
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Pixel(30.0)])
+                .column_spacing(8.0)
+                .children((
+                    cell(
+                        0,
+                        Slider::new()
+                            .minimum(min as f64)
+                            .maximum(max as f64)
+                            .step_frequency(1.0)
+                            .value(current as f64)
+                            .automation_name(presets::label(key))
+                            .on_value_changed(ctx.callback(move |value| Message::PresetLevelChanged(key, value))),
+                    ),
+                    cell(1, strong(current.to_string()).horizontal_alignment(HorizontalAlignment::Right)),
+                ))
+                .into()
+        };
+        let control = |key: &'static str| -> View {
+            match key {
+                presets::POWER => choice_bar(
+                    key,
+                    presets::POWER_VALUES.iter().map(|(known, label)| ((*known).into(), (*label).into())).collect(),
+                ),
+                presets::INPUT => choice_bar(
+                    key,
+                    ipcontrol::INPUTS.iter().map(|input| ((*input).into(), presets::input_name(input))).collect(),
+                ),
+                presets::BACKLIGHT => level(key, 0, i64::from(ipcontrol::BACKLIGHT_MAX)),
+                _ => match ipcontrol::picture_setting(key).map(|setting| setting.kind) {
+                    Some(ipcontrol::PictureKind::Choice([])) => {
+                        choice_bar(key, ipcontrol::picture_modes(value(key).as_str().unwrap_or_default()))
+                    }
+                    Some(ipcontrol::PictureKind::Choice(values)) => choice_bar(
+                        key,
+                        values.iter().map(|(known, label)| ((*known).into(), (*label).into())).collect(),
+                    ),
+                    Some(ipcontrol::PictureKind::Level(min, max)) => level(key, min, max),
+                    None => View::empty(),
+                },
+            }
+        };
+        let row = |key: &'static str| -> View {
+            let ticked = self.preset_ticked.contains(key);
+            let label = presets::label(key);
+            Grid::new()
+                .columns([GridLength::Pixel(28.0), GridLength::Pixel(100.0), GridLength::STAR])
+                .column_spacing(4.0)
+                .min_height(BAR_HEIGHT)
+                .children((
+                    cell(
+                        0,
+                        CheckBox::new()
+                            .automation_name(format!("Change {label}"))
+                            .min_width(0.0)
+                            .is_checked(ticked)
+                            .on_is_checked_changed(ctx.callback(move |value| Message::PresetTicked(key, value))),
+                    ),
+                    cell(1, if ticked { middle(label) } else { middle_dim(label) }),
+                    cell(2, control(key)),
+                ))
+                .into()
+        };
+        let keys = presets::preset_keys();
+        let group = |title: &str, keys: &[&'static str]| -> View {
+            stack_spaced(
+                4.0,
+                std::iter::once(middle_dim(title).font_weight(FontWeight::SEMI_BOLD).into())
+                    .chain(keys.iter().map(|key| row(key)))
+                    .collect(),
+            )
+        };
+        let picture_count = 3 + ipcontrol::PICTURE_LEVELS.len();
+        Border::new()
+            .padding(Thickness::new(12.0, 10.0, 16.0, 10.0))
+            .corner_radius(6.0)
+            .border_brush(ThemeBrush::CardStroke)
+            .border_thickness(1.0)
+            .background(ThemeBrush::CardBackground)
+            .content(stack_spaced(
+                12.0,
+                vec![
+                    group("Power and source", &keys[..2]),
+                    group("Picture", &keys[2..2 + picture_count]),
+                    group("Enhancements", &keys[2 + picture_count..]),
+                ],
+            ))
+            .into()
+    }
     // -------------------------------------------------------- Protection
 
     /// Title and explanation of what protection is doing now.
@@ -904,29 +1330,7 @@ impl SamsungCompanion {
             .enumerate()
             .map(|(index, exception)| self.exception_card(ctx, index, exception))
             .collect();
-        // A card like the exceptions, with only its symbol and name; the whole
-        // card is the button.
-        items.push(
-            Border::new()
-                .background(ThemeBrush::CardBackground)
-                .border_brush(ThemeBrush::CardStroke)
-                .border_thickness(1.0)
-                .corner_radius(8.0)
-                .content(
-                    Button::new()
-                        .style(ButtonStyle::Subtle)
-                        .automation_name("Add exception")
-                        .horizontal_alignment(HorizontalAlignment::Stretch)
-                        .vertical_alignment(VerticalAlignment::Stretch)
-                        .min_height(BAR_HEIGHT + 34.0)
-                        .on_click(ctx.message(Message::OpenExceptionDialog(None)))
-                        .content(horizontal(
-                            10.0,
-                            vec![sized_icon(Icon::Add, 18.0), middle("Add exception").into()],
-                        )),
-                )
-                .into(),
-        );
+        items.push(add_card(ctx, "Add exception", Message::OpenExceptionDialog(None)));
         let wide = self.content_width() >= 700.0;
         let exceptions = stack(vec![
             group_title("Exceptions"),
@@ -1813,6 +2217,7 @@ impl SamsungCompanion {
             self.import_dialog(ctx),
             self.exception_dialog(ctx),
             self.screens_dialog(ctx),
+            self.preset_dialog(ctx),
             self.device_dialog(ctx),
             self.remove_device_dialog(ctx),
             View::component::<ColorPicker>(PickerInput {
@@ -1902,4 +2307,68 @@ fn pairs(items: Vec<View>) -> View {
         );
     }
     stack(rows)
+}
+
+/// A square, quiet button with only a symbol, as on the exception cards.
+fn icon_button(ctx: &Ctx, icon: Icon, label: String, msg: Message) -> View {
+    Button::new()
+        .style(ButtonStyle::Subtle)
+        .automation_name(label.clone())
+        .min_width(0.0)
+        .width(32.0)
+        .height(32.0)
+        .on_click(ctx.message(msg))
+        .content(padded(0.0, small_icon(icon)))
+        .tooltip(label)
+        .into()
+}
+
+/// A card that is one big button, with only a symbol and its name, to add
+/// an item to a grid of cards.
+fn add_card(ctx: &Ctx, label: &str, msg: Message) -> View {
+    Border::new()
+        .background(ThemeBrush::CardBackground)
+        .border_brush(ThemeBrush::CardStroke)
+        .border_thickness(1.0)
+        .corner_radius(8.0)
+        .content(
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .automation_name(label)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .vertical_alignment(VerticalAlignment::Stretch)
+                .min_height(BAR_HEIGHT + 34.0)
+                .on_click(ctx.message(msg))
+                .content(horizontal(10.0, vec![sized_icon(Icon::Add, 18.0), middle(label).into()])),
+        )
+        .into()
+}
+
+/// The keys of a shortcut as key caps joined by plus signs.
+fn key_caps(keys: Vec<String>) -> View {
+    let mut items: Vec<View> = Vec::new();
+    for (index, key) in keys.into_iter().enumerate() {
+        if index > 0 {
+            items.push(middle_dim("+").font_size(12.0).into());
+        }
+        items.push(
+            Border::new()
+                .min_width(24.0)
+                .height(24.0)
+                .padding(Thickness::xy(7.0, 0.0))
+                .corner_radius(4.0)
+                .background(ThemeBrush::ControlFill)
+                .border_brush(ThemeBrush::ControlStroke)
+                .border_thickness(Thickness::new(1.0, 1.0, 1.0, 2.0))
+                .vertical_alignment(VerticalAlignment::Center)
+                .content(
+                    middle(key)
+                        .font_size(12.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .horizontal_alignment(HorizontalAlignment::Center),
+                )
+                .into(),
+        );
+    }
+    horizontal(4.0, items)
 }

@@ -1,6 +1,6 @@
 use crate::{
     automation, service,
-    backup, credentials, fonts, idle, ipcontrol, layout, overlay, picture_off, samsung, session,
+    backup, credentials, fonts, hotkeys, idle, presets, ipcontrol, layout, overlay, picture_off, samsung, session,
     settings::{self, AppSettings},
     startup, tray, update, window_state, wol,
 };
@@ -41,6 +41,7 @@ const DEFAULT_ACCENT: (u8, u8, u8) = (0x9A, 0xAE, 0xFF);
 enum Page {
     Dashboard,
     Devices,
+    Presets,
     Protection,
     Automation,
     Diagnostics,
@@ -50,16 +51,18 @@ enum Page {
 impl Page {
     /// All pages except Settings, which is a pinned pane-footer button instead
     /// of a menu item (same placement as LTF MediaBox).
-    const MENU: [Page; 5] = [
+    const MENU: [Page; 6] = [
         Page::Dashboard,
         Page::Devices,
+        Page::Presets,
         Page::Protection,
         Page::Automation,
         Page::Diagnostics,
     ];
-    const ALL: [Page; 6] = [
+    const ALL: [Page; 7] = [
         Page::Dashboard,
         Page::Devices,
+        Page::Presets,
         Page::Protection,
         Page::Automation,
         Page::Diagnostics,
@@ -70,6 +73,7 @@ impl Page {
         match self {
             Page::Dashboard => "Dashboard",
             Page::Devices => "Devices",
+            Page::Presets => "Presets",
             Page::Protection => "Protection",
             Page::Automation => "Automation",
             Page::Diagnostics => "Diagnostics",
@@ -86,6 +90,7 @@ impl Page {
         match self {
             Page::Dashboard => Icon::List,
             Page::Devices => Icon::Tv,
+            Page::Presets => Icon::Star,
             Page::Protection => Icon::Shield,
             Page::Automation => Icon::Tune,
             Page::Diagnostics => Icon::Test,
@@ -248,6 +253,28 @@ pub enum Message {
     ExceptionCondition(usize, Condition, bool),
     RemoveException(usize),
 
+    OpenPresetDialog(Option<usize>),
+    PresetDialogClosed(ContentDialogResult),
+    PresetKindChosen(&'static str),
+    PresetNameChanged(String),
+    PresetDeviceChosen(Option<usize>),
+    PresetToggleChosen(Option<usize>),
+    PresetTicked(&'static str, bool),
+    PresetValueChosen(&'static str, serde_json::Value),
+    PresetLevelChanged(&'static str, f64),
+    /// Fills every setting of the editor with what the TV has now.
+    PresetReadTv,
+    /// TV id, whether ticked settings take the values too, and what was read.
+    PresetTvRead(String, bool, ipcontrol::TvState, Option<ipcontrol::Picture>),
+    RecordShortcut,
+    ShortcutRecorded(Option<settings::Hotkey>),
+    ClearShortcut,
+    PresetEnabled(usize, bool),
+    RemovePreset(usize),
+    RunPreset(String),
+    PresetDone(Box<presets::Outcome>),
+    HotkeyEvent(Option<hotkeys::Event>),
+
     ToggleTurnOn(&'static str, bool),
     ToggleTurnOff(&'static str, bool),
 
@@ -320,6 +347,7 @@ pub struct SamsungCompanion {
     page: Page,
     pane_open: bool,
     window_width: f64,
+    window_height: f64,
     is_dark: bool,
 
     settings: AppSettings,
@@ -364,6 +392,24 @@ pub struct SamsungCompanion {
     exception_form: settings::ProcessException,
     /// Apps with a window, offered in the dialog, as name and path.
     running_apps: Vec<(String, String)>,
+
+    /// Open while set; holds the index of the preset being changed.
+    preset_dialog: Option<Option<usize>>,
+    preset_form: settings::Preset,
+    /// The value of every setting in the editor; only ticked ones are saved.
+    preset_values: BTreeMap<String, serde_json::Value>,
+    preset_ticked: BTreeSet<String>,
+    /// Listening for the keys of a new shortcut.
+    recording: bool,
+    hotkeys: Option<hotkeys::Hotkeys>,
+    /// Presets whose keys another program already uses.
+    hotkeys_refused: Vec<String>,
+    /// Panels a toggle turned off.
+    pub(crate) panels: Arc<picture_off::Panels>,
+    /// Presets running now.
+    preset_busy: BTreeSet<String>,
+    /// Last result of each preset, by id.
+    preset_status: BTreeMap<String, String>,
 
     /// Session-only; not written to disk.
     log: Vec<String>,
@@ -544,6 +590,7 @@ fn start_page() -> Page {
         match page.as_str() {
             "devices" => return Page::Devices,
             "protection" => return Page::Protection,
+            "presets" => return Page::Presets,
             "automation" => return Page::Automation,
             "diagnostics" => return Page::Diagnostics,
             _ => {}
@@ -602,6 +649,7 @@ impl SamsungCompanion {
     fn picture_off_targets(&self) -> Vec<picture_off::Target> {
         picture_off_targets(&self.settings, &self.credentials)
             .into_iter()
+            .filter(|target| !self.panels.is_off(&target.address))
             .filter(|target| {
                 self.settings.devices.iter().all(|device| {
                     device.address != target.address
@@ -954,6 +1002,137 @@ impl SamsungCompanion {
         });
     }
 
+    /// Registers the shortcuts of the presets that are on.
+    fn sync_hotkeys(&mut self) {
+        if let Some(hotkeys) = &self.hotkeys {
+            hotkeys.set(
+                self.settings
+                    .presets
+                    .iter()
+                    .filter(|preset| preset.enabled)
+                    .filter_map(|preset| Some((preset.id.clone(), preset.hotkey?)))
+                    .collect(),
+            );
+        }
+    }
+
+    /// Waits in the background for the next shortcut event.
+    fn wait_for_hotkey(&self, context: &ComponentContext<Self>) {
+        if let Some(hotkeys) = &self.hotkeys {
+            let events = hotkeys.events();
+            context.spawn_background(move |_| Message::HotkeyEvent(hotkeys::next(&events)));
+        }
+    }
+
+    /// Runs a preset or a toggle in the background.
+    fn run_preset(&mut self, id: String, context: &ComponentContext<Self>) {
+        let Some(preset) = self.settings.presets.iter().find(|preset| preset.id == id).cloned() else {
+            return;
+        };
+        let Some(device) = self.device_by_id(&preset.device).cloned() else {
+            self.preset_status.insert(id, "Its TV was removed. Choose another one.".into());
+            return;
+        };
+        if !self.preset_busy.insert(id) {
+            return;
+        }
+        let job = presets::Job {
+            preset,
+            ip_token: self.credentials.ip_tokens.get(&device.id).cloned(),
+            key_token: self.credentials.tokens.get(&device.id).cloned(),
+            device,
+            panels: Arc::clone(&self.panels),
+        };
+        context.spawn_background(move |_| Message::PresetDone(Box::new(job.run())));
+    }
+
+    /// Opens the editor; `kind` starts a new one of that kind.
+    fn open_preset_dialog(&mut self, index: Option<usize>, kind: Option<&'static str>) {
+        let preset = index
+            .and_then(|index| self.settings.presets.get(index))
+            .cloned()
+            .unwrap_or_else(|| settings::Preset {
+                kind: kind.unwrap_or(settings::PRESET).into(),
+                device: self.settings.devices.first().map(|device| device.id.clone()).unwrap_or_default(),
+                ..settings::Preset::default()
+            });
+        self.preset_ticked = preset.values.keys().cloned().collect();
+        self.preset_values = preset.values.clone();
+        self.preset_form = preset;
+        self.recording = false;
+        self.fill_preset_values(false);
+        self.preset_dialog = Some(index);
+    }
+
+    /// Fills the editor's settings with the TV's values, or with the first
+    /// value when unknown. Ticked settings keep theirs unless `all`.
+    fn fill_preset_values(&mut self, all: bool) {
+        let id = self.preset_form.device.clone();
+        let state = self.tv_state.get(&id);
+        let picture = self.picture.get(&id);
+        for key in presets::preset_keys() {
+            let ticked = self.preset_ticked.contains(key);
+            let known = presets::current(key, state, picture);
+            let value = match known {
+                Some(value) if all || !ticked => value,
+                _ if self.preset_values.contains_key(key) => continue,
+                _ => match key {
+                    presets::POWER => serde_json::json!("on"),
+                    presets::INPUT => serde_json::json!(ipcontrol::INPUTS[0]),
+                    presets::BACKLIGHT => serde_json::json!(20),
+                    _ => match ipcontrol::picture_setting(key).map(|setting| setting.kind) {
+                        Some(ipcontrol::PictureKind::Level(min, max)) => serde_json::json!((min + max) / 2),
+                        Some(ipcontrol::PictureKind::Choice([(first, _), ..])) => serde_json::json!(first),
+                        _ => serde_json::json!("StandardPC"),
+                    },
+                },
+            };
+            self.preset_values.insert(key.to_string(), value);
+        }
+    }
+
+    /// Reads the editor's TV in the background.
+    fn read_preset_tv(&mut self, all: bool, context: &ComponentContext<Self>) {
+        let Some(device) = self.device_by_id(&self.preset_form.device).cloned() else {
+            return;
+        };
+        let token = self.credentials.ip_tokens.get(&device.id).cloned();
+        context.spawn_background(move |_| {
+            let state = read_tv(&device, token.as_deref());
+            let picture = match (&token, state.power_on) {
+                (Some(token), Some(true)) => ipcontrol::read_picture(&device.address, token).ok(),
+                _ => None,
+            };
+            Message::PresetTvRead(device.id.clone(), all, state, picture)
+        });
+    }
+
+    /// Why the preset in the editor cannot be saved yet.
+    pub(crate) fn preset_problem(&self) -> Option<&'static str> {
+        let form = &self.preset_form;
+        if form.name.trim().is_empty() {
+            return Some("Enter a name.");
+        }
+        if self.device_by_id(&form.device).is_none() {
+            return Some("Choose a TV.");
+        }
+        if form.kind == settings::PRESET && self.preset_ticked.is_empty() {
+            return Some("Tick at least one setting.");
+        }
+        let editing = self.preset_dialog.flatten();
+        if form.hotkey.is_some()
+            && self
+                .settings
+                .presets
+                .iter()
+                .enumerate()
+                .any(|(index, preset)| Some(index) != editing && preset.hotkey == form.hotkey)
+        {
+            return Some("Another preset already uses this shortcut.");
+        }
+        None
+    }
+
     fn device_by_id(&self, id: &str) -> Option<&settings::Device> {
         self.settings.devices.iter().find(|device| device.id == id)
     }
@@ -1041,12 +1220,20 @@ impl Component for SamsungCompanion {
                 Message::UpdateChecked(false, update::check())
             });
         }
+        // Debug previews use a data folder of their own and leave the
+        // shortcuts of the installed app alone.
+        let hotkeys = if cfg!(debug_assertions) && std::env::var_os("LTF_DATA_DIR").is_some() {
+            None
+        } else {
+            hotkeys::Hotkeys::start()
+        };
         let idle_seconds_input = settings.protection.idle_seconds().to_string();
         let protection_state = idle::decide(&settings.protection, &idle::snapshot());
-        Self {
+        let mut app = Self {
             page: start_page(),
             pane_open: false,
             window_width: 960.0,
+            window_height: 600.0,
             is_dark: true,
             settings,
             settings_writable,
@@ -1078,6 +1265,16 @@ impl Component for SamsungCompanion {
             exception_dialog: None,
             exception_form: settings::ProcessException::default(),
             running_apps: Vec::new(),
+            preset_dialog: None,
+            preset_form: settings::Preset::default(),
+            preset_values: BTreeMap::new(),
+            preset_ticked: BTreeSet::new(),
+            recording: false,
+            hotkeys,
+            hotkeys_refused: Vec::new(),
+            panels: Arc::default(),
+            preset_busy: BTreeSet::new(),
+            preset_status: BTreeMap::new(),
             log: service_lines,
             overlay,
             picture_off: picture_off::PictureOff::new(),
@@ -1112,7 +1309,17 @@ impl Component for SamsungCompanion {
             update: None,
             update_busy: false,
             update_note: String::new(),
+        };
+        app.sync_hotkeys();
+        app.wait_for_hotkey(context);
+        // Debug previews can open the editor of the first preset at start.
+        if cfg!(debug_assertions)
+            && let Ok(value) = std::env::var("LTF_OPEN_DIALOG")
+            && let Some(index) = value.strip_prefix("preset")
+        {
+            app.open_preset_dialog(Some(index.parse().unwrap_or(0)), None);
         }
+        app
     }
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
@@ -1121,7 +1328,7 @@ impl Component for SamsungCompanion {
             Message::NavSelection(tag) => {
                 if let Some(page) = tag.as_deref().and_then(Page::from_tag) {
                     self.page = page;
-                    if page == Page::Devices {
+                    if matches!(page, Page::Devices | Page::Presets) {
                         self.refresh_devices(context);
                     }
                 }
@@ -1132,7 +1339,10 @@ impl Component for SamsungCompanion {
                 }
             }
             Message::PaneChanged(open) => self.pane_open = open,
-            Message::WindowResized(size) => self.window_width = size.width,
+            Message::WindowResized(size) => {
+                self.window_width = size.width;
+                self.window_height = size.height;
+            }
             Message::ColorScheme(dark) => self.is_dark = dark,
 
             Message::OpenDeviceDialog(id) => {
@@ -1660,6 +1870,172 @@ impl Component for SamsungCompanion {
                 }
             }
 
+            Message::OpenPresetDialog(index) => {
+                self.open_preset_dialog(index, None);
+                self.read_preset_tv(false, context);
+            }
+            Message::PresetDialogClosed(result) => {
+                // Reported once per way of closing; only the first counts.
+                let Some(index) = self.preset_dialog.take() else {
+                    return;
+                };
+                if result != ContentDialogResult::Primary || self.preset_problem().is_some() {
+                    return;
+                }
+                let mut preset = std::mem::take(&mut self.preset_form);
+                preset.name = preset.name.trim().to_string();
+                if preset.id.is_empty() {
+                    preset.id = settings::new_device_id();
+                }
+                preset.values = if preset.kind == settings::PRESET {
+                    std::mem::take(&mut self.preset_values)
+                        .into_iter()
+                        .filter(|(key, _)| self.preset_ticked.contains(key))
+                        .collect()
+                } else {
+                    BTreeMap::new()
+                };
+                let list = &mut self.settings.presets;
+                match index.filter(|index| *index < list.len()) {
+                    Some(index) => list[index] = preset,
+                    None => list.push(preset),
+                }
+                self.save_settings();
+                self.sync_hotkeys();
+            }
+            Message::PresetKindChosen(kind) => self.preset_form.kind = kind.to_string(),
+            Message::PresetNameChanged(value) => {
+                if value != self.preset_form.name {
+                    self.preset_form.name = value;
+                }
+            }
+            Message::PresetDeviceChosen(index) => {
+                if let Some(device) = index.and_then(|index| self.settings.devices.get(index))
+                    && device.id != self.preset_form.device
+                {
+                    self.preset_form.device = device.id.clone();
+                    self.fill_preset_values(false);
+                    self.read_preset_tv(false, context);
+                }
+            }
+            Message::PresetToggleChosen(index) => {
+                if let Some((key, _)) = index.and_then(|index| presets::TOGGLES.get(index)) {
+                    self.preset_form.toggle = (*key).to_string();
+                }
+            }
+            Message::PresetTicked(key, on) => {
+                if on {
+                    self.preset_ticked.insert(key.to_string());
+                } else {
+                    self.preset_ticked.remove(key);
+                }
+            }
+            Message::PresetValueChosen(key, value) => {
+                self.preset_values.insert(key.to_string(), value);
+                self.preset_ticked.insert(key.to_string());
+            }
+            Message::PresetLevelChanged(key, value) => {
+                let value = value.round() as i64;
+                // The slider also reports the value it was given when drawn.
+                if self.preset_values.get(key).and_then(ipcontrol::level_value) == Some(value) {
+                    return;
+                }
+                self.preset_values.insert(key.to_string(), serde_json::json!(value));
+                self.preset_ticked.insert(key.to_string());
+            }
+            Message::PresetReadTv => self.read_preset_tv(true, context),
+            Message::PresetTvRead(id, all, state, picture) => {
+                self.tv_state.insert(id.clone(), state);
+                if let Some(picture) = picture {
+                    self.picture.insert(id.clone(), picture);
+                }
+                if self.preset_dialog.is_some() && self.preset_form.device == id {
+                    self.fill_preset_values(all);
+                }
+            }
+            Message::RecordShortcut => {
+                if std::mem::replace(&mut self.recording, true) {
+                    return;
+                }
+                context.spawn_background(|_| {
+                    Message::ShortcutRecorded(hotkeys::record(Duration::from_secs(10)))
+                });
+            }
+            Message::ShortcutRecorded(hotkey) => {
+                self.recording = false;
+                if hotkey.is_some() {
+                    self.preset_form.hotkey = hotkey;
+                }
+            }
+            Message::ClearShortcut => self.preset_form.hotkey = None,
+            Message::PresetEnabled(index, value) => {
+                if let Some(preset) = self.settings.presets.get_mut(index) {
+                    preset.enabled = value;
+                    self.save_settings();
+                    self.sync_hotkeys();
+                }
+            }
+            Message::RemovePreset(index) => {
+                if index < self.settings.presets.len() {
+                    let preset = self.settings.presets.remove(index);
+                    self.preset_status.remove(&preset.id);
+                    self.save_settings();
+                    self.sync_hotkeys();
+                }
+            }
+            Message::RunPreset(id) => self.run_preset(id, context),
+            Message::PresetDone(outcome) => {
+                let presets::Outcome { preset, device, text, key_token, state } = *outcome;
+                self.preset_busy.remove(&preset);
+                if let Some(token) = key_token {
+                    self.credentials.tokens.insert(device.clone(), token);
+                    self.save_credentials();
+                }
+                if let Some(state) = state {
+                    let on = state.power_on == Some(true);
+                    self.tv_state.insert(device.clone(), state);
+                    if on {
+                        self.read_picture(&device, context);
+                    }
+                }
+                let name = self
+                    .settings
+                    .presets
+                    .iter()
+                    .find(|known| known.id == preset)
+                    .map_or_else(|| "Preset".to_string(), |known| known.name.clone());
+                let text = match text {
+                    Ok(text) | Err(text) => text,
+                };
+                self.push_log(format!("{name}: {text}"));
+                self.preset_status.insert(preset, text);
+            }
+            Message::HotkeyEvent(event) => {
+                match event {
+                    Some(hotkeys::Event::Pressed(id)) => self.run_preset(id, context),
+                    Some(hotkeys::Event::Registered) => {
+                        let refused = self.hotkeys.as_ref().map(hotkeys::Hotkeys::refused).unwrap_or_default();
+                        let lines: Vec<String> = refused
+                            .iter()
+                            .filter(|id| !self.hotkeys_refused.contains(id))
+                            .filter_map(|id| self.settings.presets.iter().find(|preset| preset.id == *id))
+                            .filter_map(|preset| {
+                                Some(format!(
+                                    "{}: {} is already used by another program",
+                                    preset.name,
+                                    hotkeys::text(preset.hotkey.as_ref()?)
+                                ))
+                            })
+                            .collect();
+                        for line in lines {
+                            self.push_log(line);
+                        }
+                        self.hotkeys_refused = refused;
+                    }
+                    None => return,
+                }
+                self.wait_for_hotkey(context);
+            }
             Message::ToggleTurnOn(key, value) => {
                 if value {
                     self.settings.automation.turn_on.insert(key.to_string());
@@ -1995,7 +2371,7 @@ impl Component for SamsungCompanion {
                     self.service_state = service::state();
                 }
                 // Every 10 seconds while the Devices page is open.
-                if self.page == Page::Devices && self.device_ticks >= 5 {
+                if matches!(self.page, Page::Devices | Page::Presets) && self.device_ticks >= 5 {
                     self.refresh_devices(context);
                 }
                 self.schedule_tick(context);
@@ -2364,7 +2740,7 @@ fn on_system_event(event: session::SystemEvent, sink: &Arc<Mutex<Vec<automation:
 
 /// Power, brightness and input, over IP Control when paired, otherwise the
 /// power state from the TV's status page.
-fn read_tv(device: &settings::Device, ip_token: Option<&str>) -> ipcontrol::TvState {
+pub(crate) fn read_tv(device: &settings::Device, ip_token: Option<&str>) -> ipcontrol::TvState {
     if let Some(token) = ip_token
         && let Ok(state) = ipcontrol::read_state(&device.address, token)
     {
@@ -2392,6 +2768,32 @@ fn toggle_power(
 ) -> (Result<String, String>, ipcontrol::TvState) {
     let before = read_tv(device, ip_token);
     let on = before.power_on != Some(true);
+    power_from(device, ip_token, key_token, on, new_key_token, before)
+}
+
+/// Turns the TV on or off, then waits until it reports the new state.
+pub(crate) fn power_to(
+    device: &settings::Device,
+    ip_token: Option<&str>,
+    key_token: Option<&str>,
+    on: bool,
+    new_key_token: &mut Option<String>,
+) -> (Result<String, String>, ipcontrol::TvState) {
+    let before = read_tv(device, ip_token);
+    if before.power_on == Some(on) {
+        return (Ok(if on { "Already on" } else { "Already off" }.into()), before);
+    }
+    power_from(device, ip_token, key_token, on, new_key_token, before)
+}
+
+fn power_from(
+    device: &settings::Device,
+    ip_token: Option<&str>,
+    key_token: Option<&str>,
+    on: bool,
+    new_key_token: &mut Option<String>,
+    before: ipcontrol::TvState,
+) -> (Result<String, String>, ipcontrol::TvState) {
     let outcome = automation_power(device, ip_token, key_token, on, new_key_token);
     if outcome.is_err() {
         return (outcome, before);

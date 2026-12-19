@@ -324,6 +324,64 @@ impl Drop for PictureOff {
     }
 }
 
+/// Panels turned off by a toggle. Unlike protection, input on the PC does
+/// not bring them back: only the toggle does. While one is off this process
+/// holds the system-wide marker, so the lock screen helper leaves the TV
+/// alone.
+#[derive(Default)]
+pub struct Panels {
+    off: Mutex<(std::collections::BTreeSet<String>, Option<Marker>)>,
+}
+
+impl Panels {
+    /// Whether a toggle turned this TV's panel off.
+    pub fn is_off(&self, address: &str) -> bool {
+        self.off.lock().is_ok_and(|off| off.0.contains(address))
+    }
+
+    /// Turns the panel off. Blocks; run it in the background.
+    pub fn turn_off(&self, target: &Target) -> Result<(), String> {
+        let held = self.off.lock().is_ok_and(|off| !off.0.is_empty());
+        let mut marker = None;
+        if !held {
+            // Protection may be bringing its picture back right now, after
+            // the key press that ran this toggle: let it finish first.
+            let started = Instant::now();
+            marker = loop {
+                match Marker::take() {
+                    Some(marker) => break marker,
+                    None if started.elapsed() < Duration::from_secs(3) => {
+                        std::thread::sleep(Duration::from_millis(150));
+                    }
+                    None => break None,
+                }
+            };
+        }
+        turn_off(target)?;
+        if let Ok(mut off) = self.off.lock() {
+            off.0.insert(target.address.clone());
+            if off.1.is_none() {
+                off.1 = marker;
+            }
+        }
+        Ok(())
+    }
+
+    /// Brings the panel back. Blocks; run it in the background.
+    pub fn turn_on(&self, target: &Target) -> Result<(), String> {
+        if let Ok(mut off) = self.off.lock() {
+            off.0.remove(&target.address);
+            if off.0.is_empty() {
+                off.1 = None;
+            }
+        }
+        ipcontrol::remote_key(&target.address, &target.ip_token, "exit").or_else(|_| {
+            std::thread::sleep(Duration::from_millis(500));
+            ipcontrol::remote_key(&target.address, &target.ip_token, "exit")
+        })
+    }
+}
+
 fn turn_off(target: &Target) -> Result<(), String> {
     // A TV in standby has no picture to turn off, and its remote channel
     // must not get a key it might take as a wake-up.
