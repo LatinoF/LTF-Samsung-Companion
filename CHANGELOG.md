@@ -1,3 +1,7 @@
+## v1.9.16 - 2026-12-20
+- **Type:** patch
+- **Description:** Dashboard TV card: no state dot and text; the Turn on / Turn off button sits at the right edge of the card.
+
 ## v1.9.15 - 2026-12-20
 - **Type:** patch
 - **Description:** Dashboard TV card: a list to choose the TV (the first one by default) instead of its name, with a Turn on / Turn off button next to it that follows the TV's state.

@@ -236,19 +236,6 @@ impl SamsungCompanion {
         let known = self.tv_state.contains_key(&device.id);
         let on = state.power_on == Some(true);
         let standby = !state.offline && state.power_on == Some(false);
-        let (status, color) = if busy {
-            ("Working…", Color::rgb(0x60, 0xA5, 0xFA))
-        } else if !known {
-            ("Checking", Color::rgb(0x9C, 0xA3, 0xAF))
-        } else if state.offline {
-            ("Offline", Color::rgb(0x9C, 0xA3, 0xAF))
-        } else if on {
-            ("On", Color::rgb(0x22, 0xC5, 0x5E))
-        } else if standby {
-            ("Standby", Color::rgb(0xF5, 0x9E, 0x0B))
-        } else {
-            ("Unknown", Color::rgb(0x9C, 0xA3, 0xAF))
-        };
         // The list of TVs, then power for the one shown.
         let picker: View = ComboBox::new()
             .automation_name("TV")
@@ -268,21 +255,8 @@ impl SamsungCompanion {
                 Message::TestDevice(device.id.clone(), DeviceAction::TogglePower),
             ),
         );
-        let header = horizontal(
-            10.0,
-            vec![
-                picker,
-                StackPanel::new().keyed_children([power]).into(),
-                Border::new()
-                    .width(8.0)
-                    .height(8.0)
-                    .corner_radius(4.0)
-                    .background(Brush::Solid(color))
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .into(),
-                middle(status).font_size(13.0).into(),
-            ],
-        );
+        // The list on the left, power at the right edge of the card.
+        let header = split_row(picker, StackPanel::new().keyed_children([power]).into());
         let body: View = if !paired {
             dim("Not paired. Pair it on the Devices page.")
         } else if state.offline {
