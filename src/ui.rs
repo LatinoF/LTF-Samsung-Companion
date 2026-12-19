@@ -2467,12 +2467,7 @@ impl Component for SamsungCompanion {
                 // Transparent instead of empty, so clicks on free space register.
                 Border::new()
                     .background(Color::transparent())
-                    .padding(Thickness::new(
-                        layout::CONTENT_PADDING,
-                        24.0,
-                        layout::CONTENT_PADDING,
-                        28.0,
-                    ))
+                    .padding(layout::CONTENT_PADDING)
                     .content(self.page_view(context)),
             );
 

@@ -1,3 +1,7 @@
+## v1.9.9 - 2026-12-20
+- **Type:** patch
+- **Description:** Uniform padding: cards have the same padding on every side (16), the page content the same margin on every side (32), and the preset settings box 12 on every side.
+
 ## v1.9.8 - 2026-12-20
 - **Type:** patch
 - **Description:** Same spacing between rows and columns in every section of every page (one card gap of 10 across all pages); the Dashboard TV card and right column keep a fixed size.

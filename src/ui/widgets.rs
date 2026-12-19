@@ -175,7 +175,7 @@ fn surface(padding: Thickness, content: View) -> View {
 }
 
 pub fn card(content: View) -> View {
-    surface(Thickness::xy(20.0, 16.0), content)
+    surface(Thickness::uniform(16.0), content)
 }
 
 /// One choice of a `tab_bar`.

@@ -1357,7 +1357,7 @@ impl SamsungCompanion {
         };
         let picture_count = 3 + ipcontrol::PICTURE_LEVELS.len();
         Border::new()
-            .padding(Thickness::new(12.0, 10.0, 16.0, 10.0))
+            .padding(12.0)
             .corner_radius(6.0)
             .border_brush(ThemeBrush::CardStroke)
             .border_thickness(1.0)
