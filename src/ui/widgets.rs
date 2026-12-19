@@ -425,12 +425,19 @@ pub fn setting(title: &str, description: &str, control: impl Into<View>) -> View
     setting_row(stack_spaced(2.0, text), control.into())
 }
 
+/// A switch without the On and Off words: its position already says it.
 pub fn switch(name: &str, value: bool, callback: Callback<bool>) -> View {
     ToggleSwitch::new()
         .automation_name(name)
         .min_width(0.0)
         .is_on(value)
         .on_toggled(callback)
+        // The space the template keeps after the knob for the words.
+        .margin(Thickness::new(0.0, 0.0, -12.0, 0.0))
+        .slots([
+            SlotView::new(ToggleSwitchSlot::OnContent, Border::new()),
+            SlotView::new(ToggleSwitchSlot::OffContent, Border::new()),
+        ])
         .into()
 }
 

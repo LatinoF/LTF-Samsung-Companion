@@ -1,3 +1,7 @@
+## v1.8.8 - 2026-12-19
+- **Type:** patch
+- **Description:** Switches no longer show On/Off next to them and line up with the other controls.
+
 ## v1.8.7 - 2026-12-19
 - **Type:** patch
 - **Description:** Protection page reorganized: Protection and "Keep a screen on while" side by side, Exceptions below as a two-column grid, screens moved to a dialog opened from a button next to the protection switch.
