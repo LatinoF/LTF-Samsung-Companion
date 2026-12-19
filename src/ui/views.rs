@@ -904,17 +904,27 @@ impl SamsungCompanion {
             .enumerate()
             .map(|(index, exception)| self.exception_card(ctx, index, exception))
             .collect();
+        // A card like the exceptions, with only its symbol and name; the whole
+        // card is the button.
         items.push(
-            Button::new()
-                .automation_name("Add exception")
-                .horizontal_alignment(HorizontalAlignment::Stretch)
-                .vertical_alignment(VerticalAlignment::Stretch)
-                .min_height(BAR_HEIGHT + 34.0)
-                .on_click(ctx.message(Message::OpenExceptionDialog(None)))
-                .content(horizontal(
-                    10.0,
-                    vec![sized_icon(Icon::Add, 18.0), middle("Add exception").into()],
-                ))
+            Border::new()
+                .background(ThemeBrush::CardBackground)
+                .border_brush(ThemeBrush::CardStroke)
+                .border_thickness(1.0)
+                .corner_radius(8.0)
+                .content(
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .automation_name("Add exception")
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .vertical_alignment(VerticalAlignment::Stretch)
+                        .min_height(BAR_HEIGHT + 34.0)
+                        .on_click(ctx.message(Message::OpenExceptionDialog(None)))
+                        .content(horizontal(
+                            10.0,
+                            vec![sized_icon(Icon::Add, 18.0), middle("Add exception").into()],
+                        )),
+                )
                 .into(),
         );
         let wide = self.content_width() >= 700.0;
@@ -926,7 +936,7 @@ impl SamsungCompanion {
         let top = if wide {
             Grid::new()
                 .columns([GridLength::STAR, GridLength::STAR])
-                .column_spacing(16.0)
+                .column_spacing(10.0)
                 .children((
                     Border::new()
                         .grid_column(0)
@@ -1886,7 +1896,7 @@ fn pairs(items: Vec<View>) -> View {
         rows.push(
             Grid::new()
                 .columns([GridLength::STAR, GridLength::STAR])
-                .column_spacing(16.0)
+                .column_spacing(10.0)
                 .keyed_children(cells)
                 .into(),
         );
