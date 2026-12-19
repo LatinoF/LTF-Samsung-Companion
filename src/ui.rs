@@ -545,7 +545,7 @@ fn idle_details(snapshot: &idle::Snapshot) -> String {
         Err(error) => error.clone(),
     };
     format!(
-        "No input for {}s · In front: {} · Fullscreen: {} · Keeping the display on: {} · Screensaver: {}",
+        "No input for {}s · In front: {} · Fullscreen: {} · Asking Windows to keep the display on: {} · Screensaver: {}",
         snapshot.idle.as_secs(),
         {
             let front: Vec<String> = idle::front_windows(snapshot)
@@ -743,6 +743,19 @@ impl SamsungCompanion {
             }
         }
         let decision = idle::decide(&self.settings.protection, &snapshot);
+        // What protection does with each chosen screen, after the exceptions.
+        let verdicts: Vec<String> = decision
+            .screens
+            .iter()
+            .filter(|state| state.chosen)
+            .map(|state| match &state.paused {
+                Some(reason) => format!("{} stays on: {reason}", state.screen.name),
+                None => format!("{} turns black when idle", state.screen.name),
+            })
+            .collect();
+        if !verdicts.is_empty() {
+            self.idle_details.push_str(&format!(" · Protection: {}", verdicts.join("; ")));
+        }
         let idle_now = !decision.covered().is_empty();
         self.protection_state = decision;
 

@@ -1,3 +1,7 @@
+## v1.9.5 - 2026-12-19
+- **Type:** patch
+- **Description:** Diagnostics: the apps asking Windows to keep the display on are labelled as such, and the idle check shows what protection decides for each screen.
+
 ## v1.9.4 - 2026-12-19
 - **Type:** patch
 - **Description:** The TV's permission for the remote channel is saved, so it stops asking to allow the app each time the picture turns off (protection and the Panel toggle).
