@@ -1,3 +1,7 @@
+## v1.9.8 - 2026-12-20
+- **Type:** patch
+- **Description:** Same spacing between rows and columns in every section of every page (one card gap of 10 across all pages); the Dashboard TV card and right column keep a fixed size.
+
 ## v1.9.7 - 2026-12-20
 - **Type:** patch
 - **Description:** Dashboard redesigned: the TV with Brightness, Game mode, Peak brightness, Contrast enhancer and Energy saving on the left; protection switch with what keeps the TV on, Start now, and the presets in a scrolling list on the right, both columns ending on the same line.

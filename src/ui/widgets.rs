@@ -330,8 +330,11 @@ pub fn stack_spaced(spacing: f64, items: Vec<View>) -> View {
     )
 }
 
+/// Space between cards, the same across and down, on every page.
+pub const CARD_GAP: f64 = 10.0;
+
 pub fn stack(items: Vec<View>) -> View {
-    stack_spaced(10.0, items)
+    stack_spaced(CARD_GAP, items)
 }
 
 pub fn horizontal(spacing: f64, items: Vec<View>) -> View {
@@ -373,7 +376,7 @@ pub fn columns(width: f64, most: usize, items: Vec<View>) -> View {
         rows.push(
             Grid::new()
                 .columns(vec![GridLength::STAR; count])
-                .column_spacing(10.0)
+                .column_spacing(CARD_GAP)
                 .keyed_children(cells.collect::<Vec<_>>()),
         );
     }

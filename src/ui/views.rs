@@ -72,10 +72,12 @@ impl SamsungCompanion {
         // Fixed heights on the right, so the list shows whole presets only
         // and both columns end on the same line.
         const TITLE: f64 = 24.0;
-        const GAP: f64 = 10.0;
+        const GAP: f64 = CARD_GAP;
         const ROW: f64 = 76.0;
         const PRESET: f64 = 66.0;
-        const PRESET_GAP: f64 = 8.0;
+        const PRESET_GAP: f64 = CARD_GAP;
+        /// Presets in view; the others scroll. The page keeps one size.
+        const SHOWN: f64 = 3.0;
         let title = |text: &str| -> View { Border::new().height(TITLE).content(group_title(text)).into() };
 
         // Right, on top: two rows as on the Protection page, one control
@@ -126,10 +128,9 @@ impl SamsungCompanion {
             ],
         );
 
-        // Right, below: the presets, as many whole ones as fit; the rest scroll.
+        // Right, below: three whole presets; the others scroll.
         let fixed = TITLE + GAP + ROW + GAP + ROW + GAP + TITLE + GAP;
-        let shown = (((self.window_height - 104.0 - fixed + PRESET_GAP) / (PRESET + PRESET_GAP)).floor() as i32).max(3);
-        let list_height = f64::from(shown) * (PRESET + PRESET_GAP) - PRESET_GAP;
+        let list_height = SHOWN * (PRESET + PRESET_GAP) - PRESET_GAP;
         let presets: Vec<&settings::Preset> =
             self.settings.presets.iter().filter(|preset| preset.kind == settings::PRESET).collect();
         let list: View = if presets.is_empty() {
@@ -170,7 +171,7 @@ impl SamsungCompanion {
                 Grid::new()
                     .height(fixed + list_height)
                     .columns([GridLength::STAR, GridLength::STAR])
-                    .column_spacing(16.0)
+                    .column_spacing(GAP)
                     .children((
                         Border::new()
                             .grid_column(0)
@@ -325,7 +326,7 @@ impl SamsungCompanion {
                     )
                     .into()
             } else {
-                stack_spaced(14.0, parts)
+                stack_spaced(16.0, parts)
             }
         };
         card(
@@ -667,7 +668,7 @@ impl SamsungCompanion {
                 .border_thickness(1.0)
                 .corner_radius(8.0)
                 .padding(16.0)
-                .content(stack_spaced(12.0, vec![strong(title).font_size(14.0).into(), content]))
+                .content(stack_spaced(16.0, vec![strong(title).font_size(14.0).into(), content]))
                 .into()
         };
         let choice = |setting: ipcontrol::PictureSetting| -> View {
@@ -742,7 +743,7 @@ impl SamsungCompanion {
         let [tone, enhancements @ ..] = ipcontrol::PICTURE_OPTIONS;
         let source = panel(
             "Source and picture",
-            stack_spaced(12.0, vec![input, choice(ipcontrol::PICTURE_MODE), choice(tone)]),
+            stack_spaced(16.0, vec![input, choice(ipcontrol::PICTURE_MODE), choice(tone)]),
         );
 
         // Picture levels, Brightness (the backlight) first.
@@ -817,7 +818,7 @@ impl SamsungCompanion {
             } else {
                 let mut extras = extras;
                 let second = extras.split_off(2);
-                stack_spaced(12.0, vec![row(extras), row(second)])
+                stack_spaced(16.0, vec![row(extras), row(second)])
             },
         );
 
@@ -870,7 +871,7 @@ impl SamsungCompanion {
                 .position(|tv| tv.address == self.device_address_input.trim());
             let picker = Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])
-                .column_spacing(8.0)
+                .column_spacing(12.0)
                 .children((
                     ComboBox::new()
                         .grid_column(0)
@@ -903,7 +904,7 @@ impl SamsungCompanion {
             .is_ok();
         let address = Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
-            .column_spacing(8.0)
+            .column_spacing(12.0)
             .children((
                 Border::new().grid_column(0).content(text_field(
                     "TV IP address",
@@ -1106,7 +1107,7 @@ impl SamsungCompanion {
             rows.push(dim(if changes.is_empty() { "Changes nothing".to_string() } else { changes.join("  ·  ") }));
         }
         rows.push(split_row(shortcut, run));
-        card(stack_spaced(14.0, rows))
+        card(stack_spaced(12.0, rows))
     }
 
     /// Add or change a preset or a toggle.
@@ -1254,7 +1255,7 @@ impl SamsungCompanion {
             open: self.preset_dialog.is_some(),
             title,
             width: 500.0,
-            content: stack_spaced(14.0, content),
+            content: stack_spaced(12.0, content),
             primary: Some((Icon::Save, "Save", self.preset_problem().is_none())),
             close: "Cancel",
             closed: ctx.callback(Message::PresetDialogClosed),
@@ -1569,7 +1570,7 @@ impl SamsungCompanion {
         let top = if wide {
             Grid::new()
                 .columns([GridLength::STAR, GridLength::STAR])
-                .column_spacing(10.0)
+                .column_spacing(CARD_GAP)
                 .children((
                     Border::new()
                         .grid_column(0)
@@ -1734,9 +1735,9 @@ impl SamsungCompanion {
         });
         let chips = Grid::new()
             .columns(vec![GridLength::STAR; Condition::ALL.len()])
-            .column_spacing(6.0)
+            .column_spacing(12.0)
             .keyed_children(chips.collect::<Vec<_>>());
-        card(stack(vec![header, chips]))
+        card(stack_spaced(12.0, vec![header, chips]))
     }
 
     fn exception_dialog(&self, ctx: &Ctx) -> View {
@@ -1946,7 +1947,7 @@ impl SamsungCompanion {
             } else {
                 Grid::new()
                     .columns([GridLength::STAR, GridLength::STAR])
-                    .column_spacing(16.0)
+                    .column_spacing(CARD_GAP)
                     .children((
                         Border::new().grid_column(0).content(on),
                         Border::new().grid_column(1).content(off),
@@ -2007,7 +2008,7 @@ impl SamsungCompanion {
         };
         let footer = Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
-            .column_spacing(14.0)
+            .column_spacing(CARD_GAP)
             .children((
                 Border::new()
                     .grid_column(0)
@@ -2559,7 +2560,7 @@ fn pairs(items: Vec<View>) -> View {
         rows.push(
             Grid::new()
                 .columns([GridLength::STAR, GridLength::STAR])
-                .column_spacing(10.0)
+                .column_spacing(CARD_GAP)
                 .keyed_children(cells)
                 .into(),
         );
