@@ -590,7 +590,6 @@ impl SamsungCompanion {
                     .content(identity),
                 cell(2, actions),
             ));
-        let divider: View = Border::new().height(1.0).background(ThemeBrush::CardStroke).into();
 
         let body: View = if !paired {
             split_row(
@@ -624,11 +623,12 @@ impl SamsungCompanion {
         } else {
             View::empty()
         };
-        let mut rows = vec![header, divider, body];
+        let mut rows = vec![header, body];
         if let Some(text) = self.device_status.get(&device.id) {
             rows.push(middle_dim(text.clone()).into());
         }
-        card(stack_spaced(20.0, rows))
+        // The same space below the TV as between the control panels.
+        card(stack_spaced(CARD_GAP, rows))
     }
 
     /// Controls of a paired TV, grouped by what they change: source and

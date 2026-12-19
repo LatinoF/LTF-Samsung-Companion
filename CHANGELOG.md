@@ -1,3 +1,7 @@
+## v1.9.13 - 2026-12-20
+- **Type:** patch
+- **Description:** TV card: no divider line under the TV, and the space between the TV and the control panels is the same as between the panels.
+
 ## v1.9.12 - 2026-12-20
 - **Type:** patch
 - **Description:** Devices page: the title shows the number of TVs, "Devices (N)", with the Add TV button on the same line.
