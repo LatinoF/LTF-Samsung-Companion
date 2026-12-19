@@ -71,7 +71,9 @@ pub fn configure(settings: &AppSettings, credentials: &Credentials) {
             }),
         };
     }
-    if crate::service::installed() {
+    // A debug preview with its own data folder must not touch the service.
+    let preview = cfg!(debug_assertions) && std::env::var_os("LTF_DATA_DIR").is_some();
+    if crate::service::installed() && !preview {
         let _ = publish();
     }
 }

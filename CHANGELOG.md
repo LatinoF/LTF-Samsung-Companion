@@ -1,3 +1,7 @@
+## v1.8.3 - 2026-12-19
+- **Type:** patch
+- **Description:** TV card controls redesigned as Settings-style rows in two columns (Picture, Adjustments) with one control width; header without the duplicate On status.
+
 ## v1.8.2 - 2026-12-19
 - **Type:** patch
 - **Description:** TV card header redone (power switch, status on the line under the name, matching icon buttons) and sliders framed like the lists so every control cell looks the same.

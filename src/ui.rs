@@ -530,6 +530,20 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
+/// Debug builds can open on another page, for previews of the UI.
+fn start_page() -> Page {
+    #[cfg(debug_assertions)]
+    if let Ok(page) = std::env::var("LTF_START_PAGE") {
+        match page.as_str() {
+            "devices" => return Page::Devices,
+            "protection" => return Page::Protection,
+            "automation" => return Page::Automation,
+            _ => {}
+        }
+    }
+    Page::Dashboard
+}
+
 fn now_label() -> String {
     let mut time: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut time) };
@@ -961,7 +975,7 @@ impl Component for SamsungCompanion {
         let idle_seconds_input = settings.protection.idle_seconds().to_string();
         let protection_state = idle::decide(&settings.protection, &idle::snapshot());
         Self {
-            page: Page::Dashboard,
+            page: start_page(),
             pane_open: false,
             window_width: 960.0,
             is_dark: true,

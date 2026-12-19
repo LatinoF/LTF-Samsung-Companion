@@ -174,28 +174,27 @@ impl SamsungCompanion {
         } else {
             ("Unknown", Color::rgb(0x9C, 0xA3, 0xAF))
         };
-        // Status, model and address on one line under the name.
-        let status_line = horizontal(
-            8.0,
-            vec![
-                Border::new()
-                    .width(8.0)
-                    .height(8.0)
-                    .corner_radius(4.0)
-                    .background(Brush::Solid(color))
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .into(),
-                middle(status).font_size(13.0).into(),
-                middle_dim(
-                    [device.model.as_str(), device.address.as_str()]
-                        .into_iter()
-                        .filter(|part| !part.is_empty())
-                        .fold(String::new(), |line, part| line + "  ·  " + part),
-                )
-                .font_size(13.0)
+        // Model and address under the name. The switch shows on or off, so
+        // only other states (offline, working…) are spelled out here.
+        let details = [device.model.as_str(), device.address.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        let mut line = vec![
+            Border::new()
+                .width(8.0)
+                .height(8.0)
+                .corner_radius(4.0)
+                .background(Brush::Solid(color))
+                .vertical_alignment(VerticalAlignment::Center)
                 .into(),
-            ],
-        );
+        ];
+        if !matches!(status, "On" | "Standby") {
+            line.push(middle(status).font_size(13.0).into());
+        }
+        line.push(middle_dim(details).font_size(13.0).into());
+        let status_line = horizontal(8.0, line);
         let icon_button = |icon: Icon, label: &str, msg: Message| -> View {
             Button::new()
                 .style(ButtonStyle::Subtle)
@@ -296,9 +295,10 @@ impl SamsungCompanion {
         card(stack_spaced(16.0, rows))
     }
 
-    /// Every control of a paired TV that is on, always visible: three
-    /// groups, each a grid of cells with the same layout (name above a
-    /// control of the same height).
+    /// Every control of a paired TV that is on, always visible, as rows in
+    /// the Windows Settings style: the name on the left, a control of one
+    /// common width on the right. Picture on one side, adjustments on the
+    /// other; one column when the window is narrow.
     fn tv_controls(
         &self,
         ctx: &Ctx,
@@ -306,21 +306,21 @@ impl SamsungCompanion {
         state: &ipcontrol::TvState,
         busy: bool,
     ) -> View {
+        const CONTROL: f64 = 240.0;
+        const ROW: f64 = 40.0;
         let picture = self.picture.get(&device.id);
-        let width = self.content_width() - 40.0;
-        let slider_cell = |label: &str, min: i64, max: i64, value: Option<i64>, changed: Callback<f64>| -> View {
-            // Framed like the lists, so every cell has the same box.
-            named(
+        let row = |label: &str, control: View| -> View {
+            Grid::new()
+                .height(ROW)
+                .columns([GridLength::STAR, GridLength::Pixel(CONTROL)])
+                .column_spacing(16.0)
+                .children((cell(0, middle(label)), cell(1, control)))
+        };
+        let slider = |label: &str, min: i64, max: i64, value: Option<i64>, changed: Callback<f64>| -> View {
+            row(
                 label,
-                Border::new()
-                    .height(FIELD_HEIGHT)
-                    .background(ThemeBrush::ControlFill)
-                    .border_brush(ThemeBrush::ControlStroke)
-                    .border_thickness(1.0)
-                    .corner_radius(4.0)
-                    .padding(Thickness::new(12.0, 0.0, 10.0, 0.0))
-                    .content(Grid::new()
-                    .columns([GridLength::STAR, GridLength::Pixel(26.0)])
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Pixel(28.0)])
                     .column_spacing(10.0)
                     .children((
                         cell(
@@ -340,29 +340,30 @@ impl SamsungCompanion {
                             middle(value.map_or_else(|| "–".to_string(), |value| value.to_string()))
                                 .horizontal_alignment(HorizontalAlignment::Right),
                         ),
-                    ))),
+                    )),
             )
         };
-        let combo_cell = |label: &str,
-                          items: Vec<String>,
-                          selected: Option<usize>,
-                          enabled: bool,
-                          changed: Callback<Option<usize>>|
+        let list = |label: &str,
+                    items: Vec<String>,
+                    selected: Option<usize>,
+                    enabled: bool,
+                    changed: Callback<Option<usize>>|
          -> View {
-            named(
+            row(
                 label,
                 ComboBox::new()
                     .automation_name(label)
                     .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .height(FIELD_HEIGHT)
+                    .vertical_alignment(VerticalAlignment::Center)
                     .is_enabled(enabled)
                     .placeholder_text(if enabled { "" } else { "Not available" })
                     .items_source(items)
                     .selected_index(selected)
-                    .on_selection_changed(changed),
+                    .on_selection_changed(changed)
+                    .into(),
             )
         };
-        let choice_cell = |setting: ipcontrol::PictureSetting| -> View {
+        let choice = |setting: ipcontrol::PictureSetting| -> View {
             let current = picture
                 .and_then(|picture| picture.get(setting.field))
                 .and_then(|value| value.as_str());
@@ -376,7 +377,7 @@ impl SamsungCompanion {
             };
             let id = device.id.clone();
             let field = setting.field;
-            combo_cell(
+            list(
                 setting.label,
                 options.iter().map(|(_, label)| label.clone()).collect(),
                 current.and_then(|current| options.iter().position(|(value, _)| value == current)),
@@ -384,7 +385,7 @@ impl SamsungCompanion {
                 ctx.callback(move |index| Message::PictureChosen(id.clone(), field, index)),
             )
         };
-        let level_cell = |setting: &ipcontrol::PictureSetting| -> View {
+        let level = |setting: &ipcontrol::PictureSetting| -> View {
             let ipcontrol::PictureKind::Level(min, max) = setting.kind else {
                 return View::empty();
             };
@@ -395,7 +396,7 @@ impl SamsungCompanion {
                 .or_else(|| picture.and_then(|picture| picture.get(setting.field)).and_then(ipcontrol::level_value));
             let id = device.id.clone();
             let field = setting.field;
-            slider_cell(
+            slider(
                 setting.label,
                 min,
                 max,
@@ -404,23 +405,8 @@ impl SamsungCompanion {
             )
         };
 
-        // Display: what is shown and how bright.
-        let backlight = self
-            .backlight_target
-            .get(&device.id)
-            .copied()
-            .or(state.backlight)
-            .map(i64::from);
         let id = device.id.clone();
-        let brightness = slider_cell(
-            "Brightness",
-            0,
-            i64::from(ipcontrol::BACKLIGHT_MAX),
-            backlight,
-            ctx.callback(move |value| Message::BacklightChanged(id.clone(), value)),
-        );
-        let id = device.id.clone();
-        let input = combo_cell(
+        let input = list(
             "Input",
             ipcontrol::INPUTS.iter().map(|input| (*input).to_string()).collect(),
             state
@@ -430,20 +416,41 @@ impl SamsungCompanion {
             !busy,
             ctx.callback(move |index| Message::InputChosen(id.clone(), index)),
         );
-        let display = vec![input, choice_cell(ipcontrol::PICTURE_MODE), brightness];
-        let options = ipcontrol::PICTURE_OPTIONS.into_iter().map(choice_cell).collect();
-        let levels = ipcontrol::PICTURE_LEVELS.iter().map(level_cell).collect();
-        let group = |title: &str, items: Vec<View>| -> View {
-            stack_spaced(8.0, vec![strong(title).font_size(13.0).into(), columns(width, 3, items)])
-        };
-        stack_spaced(
-            18.0,
-            vec![
-                group("Display", display),
-                group("Picture", options),
-                group("Adjustments", levels),
-            ],
-        )
+        let backlight = self
+            .backlight_target
+            .get(&device.id)
+            .copied()
+            .or(state.backlight)
+            .map(i64::from);
+        let id = device.id.clone();
+        let brightness = slider(
+            "Brightness",
+            0,
+            i64::from(ipcontrol::BACKLIGHT_MAX),
+            backlight,
+            ctx.callback(move |value| Message::BacklightChanged(id.clone(), value)),
+        );
+
+        let title = |text: &str| -> View { strong(text).font_size(14.0).margin(Thickness::new(0.0, 0.0, 0.0, 4.0)).into() };
+        let mut left = vec![title("Picture"), input, choice(ipcontrol::PICTURE_MODE)];
+        left.extend(ipcontrol::PICTURE_OPTIONS.into_iter().map(choice));
+        let mut right = vec![title("Adjustments"), brightness];
+        right.extend(ipcontrol::PICTURE_LEVELS.iter().map(level));
+        let half = (self.content_width() - 40.0 - 49.0) / 2.0;
+        if half < CONTROL + 140.0 {
+            return stack_spaced(16.0, vec![stack(left), stack(right)]);
+        }
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Pixel(1.0), GridLength::STAR])
+            .column_spacing(24.0)
+            .children((
+                Border::new().grid_column(0).content(stack(left)),
+                Border::new()
+                    .grid_column(1)
+                    .background(ThemeBrush::CardStroke)
+                    .margin(Thickness::new(0.0, 4.0, 0.0, 4.0)),
+                Border::new().grid_column(2).content(stack(right)),
+            ))
     }
     /// Add or change a TV: found on the network, or by its address.
     fn device_dialog(&self, ctx: &Ctx) -> View {

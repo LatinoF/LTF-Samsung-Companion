@@ -207,6 +207,11 @@ impl AppSettings {
 
 /// Settings and credentials are kept in AppData\Roaming\LTF\LTF Samsung Companion.
 pub fn config_path() -> Result<PathBuf, String> {
+    // Debug builds only: a separate data folder, for previews of the UI.
+    #[cfg(debug_assertions)]
+    if let Some(folder) = std::env::var_os("LTF_DATA_DIR") {
+        return Ok(PathBuf::from(folder).join("settings.json"));
+    }
     directories::ProjectDirs::from("", "LTF", "LTF Samsung Companion")
         .and_then(|folders| {
             folders
