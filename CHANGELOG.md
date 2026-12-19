@@ -1,3 +1,7 @@
+## v1.9.4 - 2026-12-19
+- **Type:** patch
+- **Description:** The TV's permission for the remote channel is saved, so it stops asking to allow the app each time the picture turns off (protection and the Panel toggle).
+
 ## v1.9.3 - 2026-12-19
 - **Type:** patch
 - **Description:** An app with an exception follows only its exception, not the general fullscreen and video rules; "In front" means on top of its screen, even with the focus on another screen.

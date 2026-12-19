@@ -850,6 +850,23 @@ pub fn decide(settings: &ProtectionSettings, snapshot: &Snapshot) -> Decision {
 mod tests {
     use super::*;
 
+    /// Prints what the idle check sees now, with the saved settings. Changes
+    /// nothing. Run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn prints_the_real_decision() {
+        let settings = crate::settings::load().expect("settings").protection;
+        let snapshot = snapshot();
+        for window in &snapshot.windows {
+            println!("window {window:?}");
+        }
+        println!("front {:?}", front_windows(&snapshot));
+        println!("requests {:?}", snapshot.requests);
+        for state in decide(&settings, &snapshot).screens {
+            println!("screen {} {} chosen={} paused={:?}", state.screen.device, state.screen.name, state.chosen, state.paused);
+        }
+    }
+
     #[test]
     fn wildcard_matching() {
         assert!(matches_pattern("vlc.exe", "VLC.EXE"));

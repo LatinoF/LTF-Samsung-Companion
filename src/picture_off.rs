@@ -149,6 +149,8 @@ pub struct PictureOff {
     dismissed: Arc<AtomicBool>,
     /// What happened, for the log, until read.
     events: Arc<Mutex<Vec<String>>>,
+    /// Remote-control tokens the TVs gave, by address, until read.
+    tokens: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Default for PictureOff {
@@ -163,6 +165,7 @@ impl PictureOff {
             state: Arc::default(),
             dismissed: Arc::default(),
             events: Arc::default(),
+            tokens: Arc::default(),
         }
     }
 
@@ -175,6 +178,15 @@ impl PictureOff {
     /// Whether input brought the picture back since the last call.
     pub fn take_dismissed(&self) -> bool {
         self.dismissed.swap(false, Ordering::Relaxed)
+    }
+
+    /// Tokens the TVs gave since the last call, by address: once saved,
+    /// the TV stops asking to allow the app.
+    pub fn take_tokens(&self) -> Vec<(String, String)> {
+        self.tokens
+            .lock()
+            .map(|mut tokens| std::mem::take(&mut *tokens))
+            .unwrap_or_default()
     }
 
     /// Lines for the log since the last call.
@@ -203,6 +215,7 @@ impl PictureOff {
         let shared = Arc::clone(&self.state);
         let dismissed = Arc::clone(&self.dismissed);
         let events = Arc::clone(&self.events);
+        let tokens = Arc::clone(&self.tokens);
         let note = move |text: String| {
             if let Ok(mut events) = events.lock() {
                 events.push(text);
@@ -225,7 +238,12 @@ impl PictureOff {
                 let mut off = Vec::new();
                 for target in targets {
                     match turn_off(&target) {
-                        Ok(()) => {
+                        Ok(token) => {
+                            if let Some(token) = token
+                                && let Ok(mut tokens) = tokens.lock()
+                            {
+                                tokens.push((target.address.clone(), token));
+                            }
                             note(format!("{}: picture turned off", target.name));
                             off.push(target);
                         }
@@ -339,8 +357,9 @@ impl Panels {
         self.off.lock().is_ok_and(|off| off.0.contains(address))
     }
 
-    /// Turns the panel off. Blocks; run it in the background.
-    pub fn turn_off(&self, target: &Target) -> Result<(), String> {
+    /// Turns the panel off, and returns the token the TV gave, if any.
+    /// Blocks; run it in the background.
+    pub fn turn_off(&self, target: &Target) -> Result<Option<String>, String> {
         let held = self.off.lock().is_ok_and(|off| !off.0.is_empty());
         let mut marker = None;
         if !held {
@@ -357,14 +376,14 @@ impl Panels {
                 }
             };
         }
-        turn_off(target)?;
+        let token = turn_off(target)?;
         if let Ok(mut off) = self.off.lock() {
             off.0.insert(target.address.clone());
             if off.1.is_none() {
                 off.1 = marker;
             }
         }
-        Ok(())
+        Ok(token)
     }
 
     /// Brings the panel back. Blocks; run it in the background.
@@ -382,7 +401,8 @@ impl Panels {
     }
 }
 
-fn turn_off(target: &Target) -> Result<(), String> {
+/// Sends the key; the TV's new remote-control token, if it gave one.
+fn turn_off(target: &Target) -> Result<Option<String>, String> {
     // A TV in standby has no picture to turn off, and its remote channel
     // must not get a key it might take as a wake-up.
     if !ipcontrol::power_on_within(&target.address, &target.ip_token, TIMEOUT)? {
@@ -395,7 +415,7 @@ fn turn_off(target: &Target) -> Result<(), String> {
         APP_NAME,
         TIMEOUT,
     )
-    .map(|_| ())
+    .map(|result| result.new_token)
 }
 
 fn restore_all(off: Vec<Target>, note: &dyn Fn(String)) {

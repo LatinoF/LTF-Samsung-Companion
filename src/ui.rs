@@ -722,6 +722,12 @@ impl SamsungCompanion {
         for event in self.picture_off.take_events() {
             self.push_log(event);
         }
+        for (address, token) in self.picture_off.take_tokens() {
+            if let Some(id) = self.settings.devices.iter().find(|device| device.address == address).map(|device| device.id.clone()) {
+                self.credentials.tokens.insert(id, token);
+                self.save_credentials();
+            }
+        }
         let by_overlay = self.overlay.as_ref().is_some_and(overlay::Overlay::take_dismissed);
         if by_overlay | self.picture_off.take_dismissed() {
             // Input on one ends the whole period.

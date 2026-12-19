@@ -186,7 +186,7 @@ impl Job {
                     self.panels.turn_on(&target)?;
                     Ok("Panel back on".into())
                 } else {
-                    self.panels.turn_off(&target)?;
+                    outcome.key_token = self.panels.turn_off(&target)?;
                     Ok("Panel off".into())
                 }
             }
@@ -253,7 +253,7 @@ impl Job {
         }
         match power {
             Some("off") => self.power(token, false, outcome)?,
-            Some("panel_off") => self.panels.turn_off(&self.target(token))?,
+            Some("panel_off") => outcome.key_token = self.panels.turn_off(&self.target(token))?,
             _ => {}
         }
         if failed.is_empty() {
