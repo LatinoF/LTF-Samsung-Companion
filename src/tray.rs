@@ -65,6 +65,25 @@ unsafe extern "system" fn find_window(hwnd: HWND, param: LPARAM) -> i32 {
     1
 }
 
+thread_local! {
+    /// Told when the window goes to the tray and comes back, on the UI thread.
+    static VISIBILITY: std::cell::RefCell<Option<Box<dyn Fn(bool)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Calls `changed` with false when the window hides in the tray and with
+/// true just before it shows again. Call it on the UI thread.
+pub fn on_visibility(changed: impl Fn(bool) + 'static) {
+    VISIBILITY.with(|callback| *callback.borrow_mut() = Some(Box::new(changed)));
+}
+
+fn notify(shown: bool) {
+    VISIBILITY.with(|callback| {
+        if let Some(changed) = &*callback.borrow() {
+            changed(shown);
+        }
+    });
+}
+
 /// Whether closing the window only hides it in the tray.
 pub fn closes_to_tray() -> bool {
     READY.load(Ordering::Relaxed) && CLOSE.load(Ordering::Relaxed)
@@ -181,6 +200,7 @@ pub fn hide_minimized() {
         && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) } != 0
     {
         unsafe { ShowWindow(hwnd, SW_HIDE) };
+        notify(false);
     }
 }
 
@@ -233,6 +253,7 @@ unsafe extern "system" fn subclass(
         unsafe {
             ShowWindow(hwnd, SW_HIDE);
         }
+        notify(false);
         return 0;
     }
     if msg == WM_SIZE
@@ -248,11 +269,13 @@ unsafe extern "system" fn subclass(
         unsafe {
             ShowWindow(hwnd, SW_HIDE);
         }
+        notify(false);
         return 0;
     }
     if msg == TRAY_MESSAGE {
         match lparam as u32 {
             WM_LBUTTONUP | WM_LBUTTONDBLCLK => unsafe {
+                notify(true);
                 ShowWindow(hwnd, SW_RESTORE);
                 SetForegroundWindow(hwnd);
             },
@@ -279,6 +302,7 @@ unsafe extern "system" fn subclass(
                     );
                     DestroyMenu(menu);
                     if choice == RESTORE_COMMAND as i32 {
+                        notify(true);
                         ShowWindow(hwnd, SW_RESTORE);
                         SetForegroundWindow(hwnd);
                     } else if choice == EXIT_COMMAND as i32 {
@@ -334,6 +358,18 @@ pub fn configure(close: bool, minimize: bool) -> Result<(), String> {
     CLOSE.store(close, Ordering::Relaxed);
     MINIMIZE.store(minimize, Ordering::Relaxed);
     Ok(())
+}
+
+/// Debug tests on a hidden desktop, which has no notification area: the
+/// window handling without the icon.
+#[cfg(debug_assertions)]
+pub fn configure_for_test() {
+    let hwnd = main_window();
+    if !hwnd.is_null() && unsafe { SetWindowSubclass(hwnd, Some(subclass), ID, 0) } != 0 {
+        READY.store(true, Ordering::Relaxed);
+        CLOSE.store(true, Ordering::Relaxed);
+        MINIMIZE.store(true, Ordering::Relaxed);
+    }
 }
 
 /// The app's icon (resource 1 of the exe) in the title bar and taskbar.

@@ -265,6 +265,8 @@ pub enum Message {
     PresetNameChanged(String),
     PresetDeviceChosen(Option<usize>),
     DashboardDeviceChosen(Option<usize>),
+    /// The window went to the tray (false) or is about to show again (true).
+    WindowVisible(bool),
     PresetToggleChosen(Option<usize>),
     PresetTicked(&'static str, bool),
     PresetValueChosen(&'static str, serde_json::Value),
@@ -381,6 +383,8 @@ pub struct SamsungCompanion {
     remove_item: Option<Removal>,
     /// The TV the Dashboard shows; the first one until another is chosen.
     dashboard_device: Option<String>,
+    /// In the tray: the page is not drawn and the TVs are not polled for it.
+    window_hidden: bool,
     /// TVs with a background state read on its way.
     reading: BTreeSet<String>,
     /// Ticks since the TV states were last read.
@@ -687,7 +691,10 @@ impl SamsungCompanion {
     /// from a fresh system snapshot taken once per tick.
     fn run_idle_check(&mut self, context: &ComponentContext<Self>) {
         let snapshot = idle::snapshot();
-        self.idle_details = idle::explain(&self.settings.protection, &snapshot);
+        // Shown only on Diagnostics.
+        if self.page == Page::Diagnostics && !self.window_hidden {
+            self.idle_details = idle::explain(&self.settings.protection, &snapshot);
+        }
         // Input removed the overlay by itself; the state follows it.
         for event in self.picture_off.take_events() {
             self.push_log(event);
@@ -1231,6 +1238,7 @@ impl Component for SamsungCompanion {
             remove_device: None,
             // Debug previews can ask to remove the first preset at start.
             dashboard_device: None,
+            window_hidden: false,
             remove_item: (cfg!(debug_assertions)
                 && std::env::var("LTF_OPEN_DIALOG").is_ok_and(|value| value == "remove"))
             .then_some(Removal::Preset(0)),
@@ -1910,6 +1918,22 @@ impl Component for SamsungCompanion {
                     self.preset_form.name = value;
                 }
             }
+            Message::WindowVisible(shown) => {
+                self.window_hidden = !shown;
+                if shown {
+                    // Up to date at once, not at the next poll.
+                    if matches!(self.page, Page::Devices | Page::Dashboard) {
+                        self.refresh_devices(context);
+                    }
+                } else {
+                    // Once the page is gone, give its memory back to Windows.
+                    context.spawn_background(|_| {
+                        std::thread::sleep(Duration::from_secs(2));
+                        release_memory();
+                        Message::Nothing
+                    });
+                }
+            }
             Message::DashboardDeviceChosen(index) => {
                 if let Some(device) = index.and_then(|index| self.settings.devices.get(index)) {
                     self.dashboard_device = Some(device.id.clone());
@@ -2375,7 +2399,7 @@ impl Component for SamsungCompanion {
                     self.service_state = service::state();
                 }
                 // Every 10 seconds while a page with the TVs is open.
-                if matches!(self.page, Page::Devices | Page::Dashboard) && self.device_ticks >= 5 {
+                if !self.window_hidden && matches!(self.page, Page::Devices | Page::Dashboard) && self.device_ticks >= 5 {
                     self.refresh_devices(context);
                 }
                 self.schedule_tick(context);
@@ -2408,6 +2432,18 @@ impl Component for SamsungCompanion {
                 });
             }
             Message::InitializeTray => {
+                let sender = context.sender();
+                tray::on_visibility(move |shown| {
+                    sender.send(Message::WindowVisible(shown));
+                });
+                #[cfg(debug_assertions)]
+                if std::env::var_os("LTF_TEST_TRAY").is_some() {
+                    tray::configure_for_test();
+                    if std::mem::take(&mut self.hide_at_start) {
+                        tray::hide_minimized();
+                    }
+                    return;
+                }
                 window_state::watch();
                 tray::set_window_icon();
                 tray::set_icon(&self.settings.tray_icon);
@@ -2499,7 +2535,11 @@ impl Component for SamsungCompanion {
             )
         });
 
-        let content = ScrollViewer::new()
+        let content: View = if self.window_hidden {
+            // In the tray: nothing to draw, so the page's controls are freed.
+            Border::new().into()
+        } else {
+            ScrollViewer::new()
             .automation_id(format!("scroll-{}", self.page.tag()))
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
@@ -2509,7 +2549,9 @@ impl Component for SamsungCompanion {
                     .background(Color::transparent())
                     .padding(layout::CONTENT_PADDING)
                     .content(self.page_view(context)),
-            );
+            )
+            .into()
+        };
 
         let settings_active = self.page == Page::Settings;
         let footer = Button::new()
@@ -2575,6 +2617,24 @@ impl Component for SamsungCompanion {
                     KeyedView::new(format!("{index}-{}", self.settings.font), layer)
                 }),
         )
+    }
+}
+
+/// Hands the memory the process is not using back to Windows: its working
+/// set shrinks to what it touches next.
+fn release_memory() {
+    use windows_sys::Win32::System::{
+        Memory::{GetProcessHeaps, HeapCompact},
+        Threading::{GetCurrentProcess, SetProcessWorkingSetSize},
+    };
+    unsafe {
+        // Free blocks at the end of each heap go back first.
+        let mut heaps = [std::ptr::null_mut(); 64];
+        let count = GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) as usize;
+        for heap in heaps.iter().take(count.min(heaps.len())) {
+            HeapCompact(*heap, 0);
+        }
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
 

@@ -1,3 +1,7 @@
+## v1.9.17 - 2026-12-20
+- **Type:** patch
+- **Description:** In the tray the app frees its page, stops polling the TVs for the screen and the Diagnostics text, and gives its memory back to Windows (about 130 MB down to about 12 MB in use); it draws the page again when reopened.
+
 ## v1.9.16 - 2026-12-20
 - **Type:** patch
 - **Description:** Dashboard TV card: no state dot and text; the Turn on / Turn off button sits at the right edge of the card.
