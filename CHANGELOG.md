@@ -1,3 +1,7 @@
+## v1.9.19 - 2026-12-20
+- **Type:** patch
+- **Description:** TV picture off: input right after the Picture Off key no longer sends an Exit the TV ignores while switching; that Exit waits until the TV has switched (2 s after the key), and later input brings the picture back at once. The log says which keys were sent.
+
 ## v1.9.18 - 2026-12-20
 - **Type:** patch
 - **Description:** While an exception or a rule keeps a screen on, that screen counts as in use; when it stops (such as a fullscreen video that ends), the idle time starts from then instead of turning the screen black at once.

@@ -21,9 +21,12 @@ const APP_NAME: &str = "LTF Samsung Companion";
 const MARKER: &str = "Global\\LTFSamsungCompanionPictureOff";
 /// How often the watcher looks for input.
 const POLL: Duration = Duration::from_millis(100);
-/// Input right after turning off belongs to what started it, such as
+/// Input right after the period starts belongs to what started it, such as
 /// releasing the preview button.
 const GRACE: Duration = Duration::from_millis(700);
+/// The TV ignores Exit while it is still switching its picture off: input
+/// that soon after the key brings the picture back once this has passed.
+const SETTLE: Duration = Duration::from_secs(2);
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A TV that can turn its picture off: paired over IP Control, for the power
@@ -244,7 +247,7 @@ impl PictureOff {
                             {
                                 tokens.push((target.address.clone(), token));
                             }
-                            note(format!("{}: picture turned off", target.name));
+                            note(format!("{}: Picture Off key sent", target.name));
                             off.push(target);
                         }
                         Err(error) => note(format!("{}: picture not turned off: {error}", target.name)),
@@ -268,6 +271,7 @@ impl PictureOff {
                     state.off = off;
                     state.marker = marker;
                 }
+                let sent = Instant::now();
                 loop {
                     std::thread::sleep(POLL);
                     let input = last_input();
@@ -292,6 +296,8 @@ impl PictureOff {
                         (std::mem::take(&mut state.off), state.marker.take())
                     };
                     dismissed.store(true, Ordering::Relaxed);
+                    // Only when the input came while the TV was switching.
+                    std::thread::sleep(SETTLE.saturating_sub(sent.elapsed()));
                     restore_all(off, &note);
                     drop(marker);
                     return;
@@ -427,8 +433,8 @@ fn restore_all(off: Vec<Target>, note: &dyn Fn(String)) {
                 ipcontrol::remote_key(&target.address, &target.ip_token, "exit")
             });
         match result {
-            Ok(()) => note(format!("{}: picture back on", target.name)),
-            Err(error) => note(format!("{}: picture not brought back: {error}", target.name)),
+            Ok(()) => note(format!("{}: Exit sent to bring the picture back", target.name)),
+            Err(error) => note(format!("{}: Exit not sent, the picture may still be off: {error}", target.name)),
         }
     }
 }

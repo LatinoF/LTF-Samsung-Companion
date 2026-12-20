@@ -718,7 +718,7 @@ impl SamsungCompanion {
                 self.push_log("Protection preview ended by user input".into());
             }
             if std::mem::take(&mut self.protecting) {
-                self.push_log("Protection ended by user activity".into());
+                self.push_log("Protection ended: keyboard or mouse input".into());
             }
         }
         let decision = self.activity.decide(&self.settings.protection, &snapshot);
