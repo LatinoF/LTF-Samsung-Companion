@@ -1,3 +1,7 @@
+## v1.9.18 - 2026-12-20
+- **Type:** patch
+- **Description:** While an exception or a rule keeps a screen on, that screen counts as in use; when it stops (such as a fullscreen video that ends), the idle time starts from then instead of turning the screen black at once.
+
 ## v1.9.17 - 2026-12-20
 - **Type:** patch
 - **Description:** In the tray the app frees its page, stops polling the TVs for the screen and the Diagnostics text, and gives its memory back to Windows (about 130 MB down to about 12 MB in use); it draws the page again when reopened.

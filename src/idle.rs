@@ -852,6 +852,54 @@ pub fn explain(settings: &ProtectionSettings, snapshot: &Snapshot) -> String {
     parts.join(" · ")
 }
 
+/// When each screen was last kept on by an exception or a rule. While
+/// something keeps a screen on, that screen is in use; when it stops, such
+/// as a fullscreen video that ends, the idle time of the screen starts from
+/// then, not from the last input.
+#[derive(Debug, Default)]
+pub struct Activity {
+    last: std::collections::BTreeMap<String, std::time::Instant>,
+}
+
+impl Activity {
+    /// `decide`, with the screens kept on until now counted as in use.
+    pub fn decide(&mut self, settings: &ProtectionSettings, snapshot: &Snapshot) -> Decision {
+        self.decide_at(settings, snapshot, std::time::Instant::now())
+    }
+
+    fn decide_at(&mut self, settings: &ProtectionSettings, snapshot: &Snapshot, now: std::time::Instant) -> Decision {
+        let mut decision = decide(settings, snapshot);
+        for state in &mut decision.screens {
+            if state.paused.is_some() {
+                self.last.insert(state.screen.device.clone(), now);
+            }
+            let since = self
+                .last
+                .get(&state.screen.device)
+                .map_or(snapshot.idle, |at| now.saturating_duration_since(*at));
+            let idle_for = snapshot.idle.min(since);
+            state.cover = state.chosen && state.paused.is_none() && idle_for >= decision.timeout;
+        }
+        // The countdown follows the screen nearest to turning black.
+        if let Some(nearest) = decision
+            .screens
+            .iter()
+            .filter(|state| state.chosen && state.paused.is_none())
+            .map(|state| {
+                let since = self
+                    .last
+                    .get(&state.screen.device)
+                    .map_or(snapshot.idle, |at| now.saturating_duration_since(*at));
+                snapshot.idle.min(since)
+            })
+            .max()
+        {
+            decision.idle_for = nearest;
+        }
+        decision
+    }
+}
+
 /// Decide, screen by screen, which ones turn black now. Does not look at
 /// whether protection is on, so automation can use the same answer.
 pub fn decide(settings: &ProtectionSettings, snapshot: &Snapshot) -> Decision {
@@ -1081,6 +1129,31 @@ mod tests {
             "No input for 3600s of 60s · Firefox: fullscreen no, video yes, keeps nothing on · \
              tv turns black when idle · monitor turns black when idle"
         );
+    }
+
+    #[test]
+    fn idle_time_starts_again_when_an_exception_stops_keeping_the_screen_on() {
+        let mut settings = ProtectionSettings::default();
+        settings.exceptions.push(ProcessException {
+            binary: "firefox.exe".into(),
+            friendly_name: "Firefox".into(),
+            while_fullscreen: true,
+            ..ProcessException::default()
+        });
+        let timeout = Duration::from_secs(u64::from(settings.idle_seconds()));
+        let start = std::time::Instant::now();
+        let mut activity = Activity::default();
+        // A fullscreen video, an hour without input: the screen stays on.
+        let mut playing = sample();
+        playing.windows[1].fullscreen = true;
+        assert!(activity.decide_at(&settings, &playing, start).screens[1].paused.is_some());
+        // The video ends: the screen is not idle yet.
+        let ended = sample();
+        let soon = start + Duration::from_secs(5);
+        assert!(!activity.decide_at(&settings, &ended, soon).screens[1].cover);
+        // The idle time has passed since then: it turns black.
+        let later = start + timeout + Duration::from_secs(1);
+        assert!(activity.decide_at(&settings, &ended, later).screens[1].cover);
     }
 
     #[test]

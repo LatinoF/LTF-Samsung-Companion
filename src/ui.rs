@@ -385,6 +385,8 @@ pub struct SamsungCompanion {
     dashboard_device: Option<String>,
     /// In the tray: the page is not drawn and the TVs are not polled for it.
     window_hidden: bool,
+    /// When each screen was last kept on, so an activity ending is not idle time.
+    activity: idle::Activity,
     /// TVs with a background state read on its way.
     reading: BTreeSet<String>,
     /// Ticks since the TV states were last read.
@@ -719,7 +721,7 @@ impl SamsungCompanion {
                 self.push_log("Protection ended by user activity".into());
             }
         }
-        let decision = idle::decide(&self.settings.protection, &snapshot);
+        let decision = self.activity.decide(&self.settings.protection, &snapshot);
         let idle_now = !decision.covered().is_empty();
         self.protection_state = decision;
 
@@ -1239,6 +1241,7 @@ impl Component for SamsungCompanion {
             // Debug previews can ask to remove the first preset at start.
             dashboard_device: None,
             window_hidden: false,
+            activity: idle::Activity::default(),
             remove_item: (cfg!(debug_assertions)
                 && std::env::var("LTF_OPEN_DIALOG").is_ok_and(|value| value == "remove"))
             .then_some(Removal::Preset(0)),
